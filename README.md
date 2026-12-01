@@ -224,7 +224,7 @@ python -m src.bot
 ## 📁 Project Architecture
 
 ```
-d:\Karrupan/
+D:\DC BOTS\Karrupan/
 ├── Dockerfile                  # Security-hardened multi-stage container
 ├── docker-compose.yml          # Container configuration with health checks
 ├── requirements.txt            # Python dependencies

@@ -264,6 +264,35 @@
         </div>
         <div id="purgeStatus" class="mt-3 text-xs font-medium"></div>
     </div>
+
+    <!-- Server Bot Profile (Logo / PFP) -->
+    <div class="bg-discord-card border border-gray-800 rounded-2xl p-6">
+        <h3 class="text-xl font-bold text-white mb-2">🖼️ Server-Specific Bot Logo (PFP)</h3>
+        <p class="text-gray-400 text-sm mb-6">
+            Customize the bot's profile picture exclusively for <b>{{ guild.name }}</b> without changing its avatar in other servers.
+        </p>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+            <div>
+                <label class="block text-xs font-semibold uppercase text-gray-400 mb-2">Upload Image File (PNG, JPG, GIF, WebP)</label>
+                <input type="file" id="pfpFile" accept="image/*"
+                       class="w-full bg-discord-dark border border-gray-700 rounded-xl px-3 py-2 text-xs text-gray-300 file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:bg-gray-800 file:text-gray-200">
+            </div>
+            <div>
+                <label class="block text-xs font-semibold uppercase text-gray-400 mb-2">Or Direct Image URL</label>
+                <input type="url" id="pfpUrl" placeholder="https://example.com/logo.png"
+                       class="w-full bg-discord-dark border border-gray-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-discord-blurple">
+            </div>
+        </div>
+        <div class="flex flex-col sm:flex-row gap-3 items-center">
+            <button onclick="updateBotPfp()" class="w-full sm:w-auto bg-discord-blurple hover:bg-indigo-600 text-white font-semibold text-sm px-6 py-2.5 rounded-xl transition shadow">
+                Update Server Logo
+            </button>
+            <button onclick="resetBotPfp()" class="w-full sm:w-auto bg-gray-700 hover:bg-gray-600 text-gray-200 font-semibold text-sm px-6 py-2.5 rounded-xl transition">
+                Reset to Global Default
+            </button>
+        </div>
+        <div id="pfpStatus" class="mt-3 text-xs font-medium"></div>
+    </div>
 </div>
 
 <!-- TAB 4: Live Incident Audit Logs -->
@@ -434,6 +463,42 @@ async function triggerRaidPurge() {
     const data = await res.json();
     const st = document.getElementById('purgeStatus');
     st.innerText = data.success ? '🧹 ' + data.message : '❌ ' + data.error;
+}
+
+async function updateBotPfp() {
+    const fileInput = document.getElementById('pfpFile');
+    const urlInput = document.getElementById('pfpUrl');
+    const st = document.getElementById('pfpStatus');
+
+    const formData = new FormData();
+    if (fileInput.files.length > 0) {
+        formData.append('avatar_file', fileInput.files[0]);
+    } else if (urlInput.value.trim()) {
+        formData.append('image_url', urlInput.value.trim());
+    } else {
+        st.innerText = '❌ Please select an image file or enter an image URL.';
+        return;
+    }
+
+    st.innerText = '⏳ Updating server bot logo...';
+    const res = await fetch(`/api/guild/${guildId}/pfp`, {
+        method: 'POST',
+        body: formData
+    });
+    const data = await res.json();
+    st.innerText = data.success ? '🖼️ ' + data.message : '❌ ' + data.error;
+}
+
+async function resetBotPfp() {
+    const st = document.getElementById('pfpStatus');
+    st.innerText = '⏳ Resetting server bot logo...';
+    const res = await fetch(`/api/guild/${guildId}/pfp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reset' })
+    });
+    const data = await res.json();
+    st.innerText = data.success ? '🔄 ' + data.message : '❌ ' + data.error;
 }
 
 async function loadIncidents() {

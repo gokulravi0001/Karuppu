@@ -150,5 +150,78 @@ class TestI18nAndCooldown(unittest.TestCase):
         self.assertFalse(bot_config.is_bypassed(guild, member))
         self.assertFalse(bot_config.is_trusted_or_mod(guild, member))
 
+class TestServerBotPfp(unittest.IsolatedAsyncioTestCase):
+    async def test_pfp_set_and_reset(self):
+        from unittest.mock import AsyncMock, MagicMock, patch
+        import discord
+        from src.cogs.admin import SecurityAdmin
+
+        bot = MagicMock()
+        cog = SecurityAdmin(bot)
+
+        guild = MagicMock(spec=discord.Guild)
+        guild.id = 987654321
+        guild.name = "Test Server"
+        guild.owner_id = 111111111
+        guild.me = MagicMock()
+        guild.me.edit = AsyncMock()
+        guild.me.display_avatar = MagicMock()
+        guild.me.display_avatar.url = "https://cdn.discordapp.com/avatars/1/2.png"
+
+        owner = MagicMock(spec=discord.Member)
+        owner.id = 111111111
+
+        interaction = MagicMock(spec=discord.Interaction)
+        interaction.guild = guild
+        interaction.guild_id = guild.id
+        interaction.user = owner
+        interaction.response = MagicMock()
+        interaction.response.send_message = AsyncMock()
+        interaction.response.defer = AsyncMock()
+        interaction.followup = MagicMock()
+        interaction.followup.send = AsyncMock()
+
+        attachment = MagicMock(spec=discord.Attachment)
+        attachment.content_type = "image/png"
+        attachment.size = 1024
+        attachment.read = AsyncMock(return_value=b"\x89PNG\r\n\x1a\nfakebytes")
+
+        with patch("src.cogs.admin.db.log_admin_action", new=AsyncMock()):
+            await cog.pfp_set.callback(cog, interaction, image=attachment, image_url=None)
+            guild.me.edit.assert_awaited_once()
+            _, kwargs = guild.me.edit.call_args
+            self.assertEqual(kwargs["avatar"], b"\x89PNG\r\n\x1a\nfakebytes")
+
+            guild.me.edit.reset_mock()
+            await cog.pfp_reset.callback(cog, interaction)
+            guild.me.edit.assert_awaited_once()
+            _, kwargs_reset = guild.me.edit.call_args
+            self.assertIsNone(kwargs_reset["avatar"])
+
+    async def test_pfp_set_denies_regular_member(self):
+        from unittest.mock import AsyncMock, MagicMock
+        import discord
+        from src.cogs.admin import SecurityAdmin
+
+        cog = SecurityAdmin(MagicMock())
+        guild = MagicMock(spec=discord.Guild)
+        guild.id = 987654321
+        guild.owner_id = 111111111
+
+        regular = MagicMock(spec=discord.Member)
+        regular.id = 222222222
+        regular.guild_permissions = discord.Permissions.none()
+
+        interaction = MagicMock(spec=discord.Interaction)
+        interaction.guild = guild
+        interaction.user = regular
+        interaction.response = MagicMock()
+        interaction.response.send_message = AsyncMock()
+
+        await cog.pfp_set.callback(cog, interaction, image=None, image_url="https://example.com/a.png")
+        interaction.response.send_message.assert_awaited_once()
+        args, _ = interaction.response.send_message.call_args
+        self.assertIn("Access Denied", args[0])
+
 if __name__ == "__main__":
     unittest.main()

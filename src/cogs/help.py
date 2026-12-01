@@ -84,6 +84,8 @@ HELP_PAGES = {
             "• `/trusted add user:@User` — [Owner/Admin] Designate a trusted member (full security bypass & command access without Discord perms).\n"
             "• `/trusted remove user:@User` — [Owner/Admin] Revoke a member's trusted status.\n"
             "• `/trusted list` — View all trusted members in this server.\n"
+            "• `/pfp set [image] [image_url]` — [Owner/Admin/Trusted] Change the bot's profile picture (logo) only for this server.\n"
+            "• `/pfp reset` — [Owner/Admin/Trusted] Reset the bot's server logo back to the global default.\n"
             "• `/security set_unmute_role <role>` — Select which role is authorized to reverse server mutes.\n"
             "• `/security lockdown` — Emergency lockdown of server channels.\n"
             "• `/logsync` — Binds existing server log channels without creating new ones."
@@ -153,6 +155,7 @@ HELP_PAGES = {
             "• `/security vc_guard status` — View active Voice Guard channel and connection status.\n\n"
             "### Owner-Only & Trusted Controls\n"
             "• `/trusted add / remove / list` — Designate members who bypass security and can run commands without Discord perms.\n"
+            "• `/pfp set / reset` — Customize or reset the bot's profile picture (logo) for this specific server.\n"
             "• `/security set_unmute_role <role>` — [Owner Only] Select which role is authorized to reverse server mutes.\n"
             "• `/security lockdown` — [Owner Only] Emergency lock for all channels."
         )

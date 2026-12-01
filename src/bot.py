@@ -250,6 +250,10 @@ class SecurityBot(commands.Bot):
             user_id = interaction.user.id
             guild_id = interaction.guild_id
 
+            # 0. Per-Server Offline Mode Check (blocks ALL commands in offline server)
+            if guild_id and await db.get_system_state(f"guild_offline_{guild_id}") == "true":
+                return False
+
             # A. Entity Blacklist Enforcement
             if await db.is_blacklisted("user", user_id):
                 await interaction.response.send_message(i18n.get("blacklisted_user"), ephemeral=True)
@@ -415,6 +419,10 @@ class SecurityBot(commands.Bot):
     async def on_message(self, message: discord.Message):
         """Processes message commands like !sync, then forwards to cogs."""
         if message.author.bot:
+            return
+
+        # Per-Server Offline Mode Check (blocks ALL prefix commands in offline server)
+        if message.guild and await db.get_system_state(f"guild_offline_{message.guild.id}") == "true":
             return
 
         cmd_trigger = message.content.strip().lower()

@@ -7,6 +7,7 @@ import re
 import unicodedata
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Tuple, Any, Dict, Union
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -537,6 +538,150 @@ class SecurityAdmin(commands.Cog, name="security"):
         )
         embed.set_footer(text=f"Total: {len(members)} trusted members")
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    # ==========================================
+    # PER-SERVER BOT PFP / LOGO CUSTOMIZATION
+    # ==========================================
+    pfp_group = app_commands.Group(name="pfp", description="Customize the bot's profile picture (logo) for this specific server")
+
+    async def _download_avatar_bytes(self, url: str) -> Tuple[Optional[bytes], Optional[str]]:
+        """Safely downloads an image from an HTTP(S) URL up to 8 MB."""
+        if not url.startswith(("http://", "https://")):
+            return None, "Invalid URL. Please provide a direct `http://` or `https://` image link."
+        timeout = aiohttp.ClientTimeout(total=12)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    return None, f"Failed to fetch image (HTTP {resp.status})."
+                ctype = resp.headers.get("Content-Type", "").lower()
+                if ctype and not ctype.startswith("image/"):
+                    return None, f"URL does not point to an image (`{ctype}`)."
+                data = await resp.read()
+                if len(data) > 8 * 1024 * 1024:
+                    return None, "Image exceeds Discord's 8 MB avatar size limit."
+                if not data:
+                    return None, "Downloaded image is empty."
+                return data, None
+
+    @pfp_group.command(name="set", description="[Admin/Trusted] Change the bot's profile picture (logo) only for this server.")
+    @app_commands.describe(
+        image="Upload an image file (PNG, JPG, GIF, WebP) for this server's bot logo",
+        image_url="Or paste a direct image URL (PNG, JPG, GIF, WebP)"
+    )
+    async def pfp_set(
+        self,
+        interaction: discord.Interaction,
+        image: Optional[discord.Attachment] = None,
+        image_url: Optional[str] = None
+    ):
+        is_allowed = (
+            self._check_admin_or_owner(interaction) or
+            (interaction.guild and bot_config.is_trusted(interaction.guild.id, interaction.user.id))
+        )
+        if not is_allowed:
+            await interaction.response.send_message("❌ **Access Denied**: Only the Server Owner, Administrators, or Trusted Members can change the bot's server logo.", ephemeral=True)
+            return
+
+        if not interaction.guild:
+            await interaction.response.send_message("❌ This command can only be used inside a server.", ephemeral=True)
+            return
+
+        if not image and not image_url:
+            await interaction.response.send_message("❌ Please provide either an uploaded `image` attachment or an `image_url`.", ephemeral=True)
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        avatar_bytes: Optional[bytes] = None
+        if image:
+            if image.content_type and not image.content_type.lower().startswith("image/"):
+                await interaction.followup.send(f"❌ Unsupported file type `{image.content_type}`. Please upload a PNG, JPG, GIF, or WebP image.", ephemeral=True)
+                return
+            if image.size > 8 * 1024 * 1024:
+                await interaction.followup.send("❌ Image exceeds Discord's 8 MB avatar size limit.", ephemeral=True)
+                return
+            try:
+                avatar_bytes = await image.read()
+            except Exception as e:
+                await interaction.followup.send(f"❌ Failed to read uploaded image: `{e}`", ephemeral=True)
+                return
+        elif image_url:
+            avatar_bytes, err = await self._download_avatar_bytes(image_url.strip())
+            if err:
+                await interaction.followup.send(f"❌ {err}", ephemeral=True)
+                return
+
+        try:
+            await interaction.guild.me.edit(
+                avatar=avatar_bytes,
+                reason=f"Server-specific bot logo updated by {interaction.user} ({interaction.user.id})"
+            )
+            await db.log_admin_action(
+                admin_user_id=interaction.user.id,
+                admin_username=str(interaction.user),
+                action="UPDATE_SERVER_BOT_PFP",
+                target=f"guild:{interaction.guild.id}",
+                details=f"Updated bot server avatar in {interaction.guild.name}"
+            )
+            embed = discord.Embed(
+                title="🖼️ Server Bot Logo Updated",
+                color=discord.Color.green(),
+                description=(
+                    f"The bot's profile picture has been updated **only for {interaction.guild.name}**!\n"
+                    f"Other servers keep their own logo or the default global avatar."
+                ),
+                timestamp=datetime.now(timezone.utc)
+            )
+            if interaction.guild.me.display_avatar:
+                embed.set_thumbnail(url=interaction.guild.me.display_avatar.url)
+            embed.set_footer(text=f"Updated by {interaction.user}")
+            await interaction.followup.send(embed=embed, ephemeral=True)
+        except discord.HTTPException as e:
+            await interaction.followup.send(f"❌ Discord rejected the avatar update: `{e.text}` (Status {e.status}). Note: Discord rate-limits frequent avatar changes.", ephemeral=True)
+        except Exception as e:
+            logger.exception("Failed updating server bot PFP: %s", e)
+            await interaction.followup.send(f"❌ Unexpected error updating server logo: `{e}`", ephemeral=True)
+
+    @pfp_group.command(name="reset", description="[Admin/Trusted] Reset the bot's server logo back to the default global avatar.")
+    async def pfp_reset(self, interaction: discord.Interaction):
+        is_allowed = (
+            self._check_admin_or_owner(interaction) or
+            (interaction.guild and bot_config.is_trusted(interaction.guild.id, interaction.user.id))
+        )
+        if not is_allowed:
+            await interaction.response.send_message("❌ **Access Denied**: Only the Server Owner, Administrators, or Trusted Members can reset the bot's server logo.", ephemeral=True)
+            return
+
+        if not interaction.guild:
+            await interaction.response.send_message("❌ This command can only be used inside a server.", ephemeral=True)
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await interaction.guild.me.edit(
+                avatar=None,
+                reason=f"Server-specific bot logo reset by {interaction.user} ({interaction.user.id})"
+            )
+            await db.log_admin_action(
+                admin_user_id=interaction.user.id,
+                admin_username=str(interaction.user),
+                action="RESET_SERVER_BOT_PFP",
+                target=f"guild:{interaction.guild.id}",
+                details=f"Reset bot server avatar to global default in {interaction.guild.name}"
+            )
+            embed = discord.Embed(
+                title="🔄 Server Bot Logo Reset",
+                color=discord.Color.blue(),
+                description=f"The bot's profile picture in **{interaction.guild.name}** has been restored to the default global logo.",
+                timestamp=datetime.now(timezone.utc)
+            )
+            embed.set_footer(text=f"Reset by {interaction.user}")
+            await interaction.followup.send(embed=embed, ephemeral=True)
+        except discord.HTTPException as e:
+            await interaction.followup.send(f"❌ Discord rejected the avatar reset: `{e.text}` (Status {e.status}).", ephemeral=True)
+        except Exception as e:
+            logger.exception("Failed resetting server bot PFP: %s", e)
+            await interaction.followup.send(f"❌ Unexpected error resetting server logo: `{e}`", ephemeral=True)
 
     # ==========================================
     # SERVER ROLE SELECTION & PUBLIC SETUP

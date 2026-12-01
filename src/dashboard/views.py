@@ -549,6 +549,101 @@ class DashboardController:
         incidents = await db.get_recent_incidents(guild_id, limit=50)
         return web.json_response({"incidents": incidents})
 
+    async def api_update_guild_pfp(self, request: web.Request) -> web.Response:
+        """Updates or resets the bot's server-specific avatar (logo/PFP) for a guild."""
+        guild_id = int(request.match_info.get("guild_id"))
+        auth = await self._verify_admin(request, guild_id)
+        if not auth:
+            return web.json_response({"error": "Unauthorized"}, status=403)
+
+        session, guild = auth
+        user = session.get("user", {})
+        admin_id = int(user.get("id", 0))
+        admin_name = user.get("username", "DashboardAdmin")
+
+        avatar_bytes: Optional[bytes] = None
+        is_reset = False
+
+        content_type = request.content_type or ""
+        if "multipart/form-data" in content_type:
+            reader = await request.multipart()
+            image_url = None
+            while True:
+                part = await reader.next()
+                if part is None:
+                    break
+                if part.name == "avatar_file":
+                    data = await part.read()
+                    if data:
+                        if len(data) > 8 * 1024 * 1024:
+                            return web.json_response({"error": "Image exceeds Discord's 8 MB limit."}, status=400)
+                        avatar_bytes = data
+                elif part.name == "image_url":
+                    image_url = (await part.read()).decode("utf-8", errors="ignore").strip()
+                elif part.name == "action":
+                    act = (await part.read()).decode("utf-8", errors="ignore").strip().lower()
+                    if act == "reset":
+                        is_reset = True
+
+            if not is_reset and not avatar_bytes and image_url:
+                if not image_url.startswith(("http://", "https://")):
+                    return web.json_response({"error": "Invalid image URL. Must start with http:// or https://."}, status=400)
+                import aiohttp as _aiohttp
+                async with _aiohttp.ClientSession(timeout=_aiohttp.ClientTimeout(total=12)) as http_sess:
+                    async with http_sess.get(image_url) as resp:
+                        if resp.status != 200:
+                            return web.json_response({"error": f"Failed to fetch image URL (HTTP {resp.status})."}, status=400)
+                        data = await resp.read()
+                        if len(data) > 8 * 1024 * 1024:
+                            return web.json_response({"error": "Image exceeds Discord's 8 MB limit."}, status=400)
+                        avatar_bytes = data
+        else:
+            try:
+                body = await request.json()
+            except Exception:
+                body = {}
+            if body.get("action") == "reset":
+                is_reset = True
+            elif body.get("image_url"):
+                image_url = str(body["image_url"]).strip()
+                if not image_url.startswith(("http://", "https://")):
+                    return web.json_response({"error": "Invalid image URL. Must start with http:// or https://."}, status=400)
+                import aiohttp as _aiohttp
+                async with _aiohttp.ClientSession(timeout=_aiohttp.ClientTimeout(total=12)) as http_sess:
+                    async with http_sess.get(image_url) as resp:
+                        if resp.status != 200:
+                            return web.json_response({"error": f"Failed to fetch image URL (HTTP {resp.status})."}, status=400)
+                        data = await resp.read()
+                        if len(data) > 8 * 1024 * 1024:
+                            return web.json_response({"error": "Image exceeds Discord's 8 MB limit."}, status=400)
+                        avatar_bytes = data
+
+        if not is_reset and not avatar_bytes:
+            return web.json_response({"error": "Please upload an image file or provide a valid image URL."}, status=400)
+
+        try:
+            await guild.me.edit(
+                avatar=None if is_reset else avatar_bytes,
+                reason=f"Server bot PFP {'reset' if is_reset else 'updated'} via dashboard by {admin_name}"
+            )
+            await db.log_admin_action(
+                admin_user_id=admin_id,
+                admin_username=admin_name,
+                action="RESET_SERVER_BOT_PFP" if is_reset else "UPDATE_SERVER_BOT_PFP",
+                target=f"guild:{guild.id}",
+                details=f"Server bot PFP {'reset to default' if is_reset else 'updated'} in {guild.name}"
+            )
+            return web.json_response({
+                "success": True,
+                "message": f"Bot logo {'reset to global default' if is_reset else 'updated'} for {guild.name}.",
+                "avatar_url": guild.me.display_avatar.url if guild.me.display_avatar else None
+            })
+        except discord.HTTPException as e:
+            return web.json_response({"error": f"Discord API error: {e.text}"}, status=400)
+        except Exception as e:
+            logger.error("Failed updating server bot PFP via dashboard: %s", e)
+            return web.json_response({"error": f"Unexpected error: {e}"}, status=500)
+
     # ==========================================
     # CORE SYSTEM MANAGEMENT PAGES (AURA CORE UPGRADE)
     # ==========================================
@@ -960,6 +1055,28 @@ class DashboardController:
 
         raise web.HTTPFound("/dashboard/developer")
 
+    async def api_internal_guild_offline(self, request: web.Request) -> web.Response:
+        """Internal bot-token-authenticated endpoint for EXECUTIONER Control Center."""
+        import hmac
+        provided_token = request.headers.get("x-bot-token", "")
+        expected_token = bot_config.discord_token or ""
+        if not expected_token or not hmac.compare_digest(provided_token, expected_token):
+            return web.json_response({"success": False, "error": "Unauthorized bot token."}, status=401)
+
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"success": False, "error": "Invalid JSON body."}, status=400)
+
+        guild_id = str(body.get("guildId", "")).strip()
+        if not guild_id:
+            return web.json_response({"success": False, "error": "guildId is required."}, status=400)
+
+        is_offline = bool(body.get("isOffline", False))
+        await db.set_system_state(f"guild_offline_{guild_id}", "true" if is_offline else "false")
+        logger.info("Set guild %s offline state to %s via EXECUTIONER API.", guild_id, is_offline)
+        return web.json_response({"success": True, "guildId": guild_id, "botOffline": is_offline})
+
 def setup_dashboard_routes(app: web.Application, bot: commands.Bot) -> None:
     """Registers all dashboard web and API routes to the application."""
     ctrl = DashboardController(bot)
@@ -1007,5 +1124,7 @@ def setup_dashboard_routes(app: web.Application, bot: commands.Bot) -> None:
     app.router.add_post("/api/guild/{guild_id}/unlock", ctrl.api_trigger_unlock)
     app.router.add_post("/api/guild/{guild_id}/purge_raid", ctrl.api_purge_raid)
     app.router.add_get("/api/guild/{guild_id}/incidents", ctrl.api_get_incidents)
+    app.router.add_post("/api/guild/{guild_id}/pfp", ctrl.api_update_guild_pfp)
+    app.router.add_post("/api/internal/guild-offline", ctrl.api_internal_guild_offline)
 
     logger.info("Web dashboard routes successfully registered on aiohttp web application.")

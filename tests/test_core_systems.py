@@ -186,17 +186,25 @@ class TestServerBotPfp(unittest.IsolatedAsyncioTestCase):
         attachment.size = 1024
         attachment.read = AsyncMock(return_value=b"\x89PNG\r\n\x1a\nfakebytes")
 
-        with patch("src.cogs.admin.db.log_admin_action", new=AsyncMock()):
+        with patch("src.cogs.admin.db.log_admin_action", new=AsyncMock()) as mock_log:
             await cog.pfp_set.callback(cog, interaction, image=attachment, image_url=None)
             guild.me.edit.assert_awaited_once()
             _, kwargs = guild.me.edit.call_args
             self.assertEqual(kwargs["avatar"], b"\x89PNG\r\n\x1a\nfakebytes")
+            mock_log.assert_awaited_once()
+            # Verify the kwargs passed to log_admin_action actually bind to the real method signature
+            import inspect
+            from src.database import db as real_db
+            sig = inspect.signature(real_db.log_admin_action)
+            sig.bind(*mock_log.call_args.args, **mock_log.call_args.kwargs)
 
             guild.me.edit.reset_mock()
+            mock_log.reset_mock()
             await cog.pfp_reset.callback(cog, interaction)
             guild.me.edit.assert_awaited_once()
             _, kwargs_reset = guild.me.edit.call_args
             self.assertIsNone(kwargs_reset["avatar"])
+            sig.bind(*mock_log.call_args.args, **mock_log.call_args.kwargs)
 
     async def test_pfp_set_denies_regular_member(self):
         from unittest.mock import AsyncMock, MagicMock

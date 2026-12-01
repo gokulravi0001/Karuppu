@@ -1018,20 +1018,35 @@ class AuditDatabase:
 
     async def log_admin_action(
         self,
-        user_id: int,
-        username: str,
-        action: str,
+        user_id: Optional[int] = None,
+        username: Optional[str] = None,
+        action: str = "",
         target_guild_id: Optional[int] = None,
         details: Optional[str] = None,
-        ip_address: Optional[str] = None
+        ip_address: Optional[str] = None,
+        admin_user_id: Optional[int] = None,
+        admin_username: Optional[str] = None,
+        target: Optional[str] = None,
     ) -> int:
-        """Records an administrative action performed on the dashboard."""
+        """Records an administrative action performed on the dashboard or via bot commands."""
+        uid = user_id if user_id is not None else (admin_user_id or 0)
+        uname = username if username is not None else (admin_username or "Unknown")
+        tgid = target_guild_id
+        if tgid is None and target and str(target).startswith("guild:"):
+            try:
+                tgid = int(str(target).split(":", 1)[1])
+            except ValueError:
+                pass
+        det = details
+        if target and not str(target).startswith("guild:"):
+            det = f"[{target}] {details}" if details else str(target)
+
         now_iso = datetime.now(timezone.utc).isoformat()
         async with self.get_connection() as db:
             cursor = await db.execute("""
                 INSERT INTO admin_audit_logs (timestamp, user_id, username, action, target_guild_id, details, ip_address)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (now_iso, user_id, username, action, target_guild_id, details, ip_address))
+            """, (now_iso, uid, uname, action, tgid, det, ip_address))
             await db.commit()
             return cursor.lastrowid or 0
 

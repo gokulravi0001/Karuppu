@@ -617,10 +617,10 @@ class SecurityAdmin(commands.Cog, name="security"):
                 reason=f"Server-specific bot logo updated by {interaction.user} ({interaction.user.id})"
             )
             await db.log_admin_action(
-                admin_user_id=interaction.user.id,
-                admin_username=str(interaction.user),
+                user_id=interaction.user.id,
+                username=str(interaction.user),
                 action="UPDATE_SERVER_BOT_PFP",
-                target=f"guild:{interaction.guild.id}",
+                target_guild_id=interaction.guild.id,
                 details=f"Updated bot server avatar in {interaction.guild.name}"
             )
             embed = discord.Embed(
@@ -663,10 +663,10 @@ class SecurityAdmin(commands.Cog, name="security"):
                 reason=f"Server-specific bot logo reset by {interaction.user} ({interaction.user.id})"
             )
             await db.log_admin_action(
-                admin_user_id=interaction.user.id,
-                admin_username=str(interaction.user),
+                user_id=interaction.user.id,
+                username=str(interaction.user),
                 action="RESET_SERVER_BOT_PFP",
-                target=f"guild:{interaction.guild.id}",
+                target_guild_id=interaction.guild.id,
                 details=f"Reset bot server avatar to global default in {interaction.guild.name}"
             )
             embed = discord.Embed(

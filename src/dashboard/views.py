@@ -627,10 +627,10 @@ class DashboardController:
                 reason=f"Server bot PFP {'reset' if is_reset else 'updated'} via dashboard by {admin_name}"
             )
             await db.log_admin_action(
-                admin_user_id=admin_id,
-                admin_username=admin_name,
+                user_id=admin_id,
+                username=admin_name,
                 action="RESET_SERVER_BOT_PFP" if is_reset else "UPDATE_SERVER_BOT_PFP",
-                target=f"guild:{guild.id}",
+                target_guild_id=guild.id,
                 details=f"Server bot PFP {'reset to default' if is_reset else 'updated'} in {guild.name}"
             )
             return web.json_response({

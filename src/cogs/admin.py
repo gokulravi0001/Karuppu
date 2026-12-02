@@ -2665,7 +2665,7 @@ class ShortCommands(commands.Cog):
 
     @app_commands.command(
         name="autofix",
-        description="[Admins/Trusted] Full system diagnosis: check & fix logs, remove duplicate commands, sync & verify all commands."
+        description="[Admins/Trusted] Total diagnosis: fix logs, remove duplicate commands, sync & verify all."
     )
     @app_commands.describe(create_missing_logs="Create any missing log channels if not found in the server (default: False)")
     async def cmd_short_autofix(self, interaction: discord.Interaction, create_missing_logs: bool = False):

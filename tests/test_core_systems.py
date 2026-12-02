@@ -321,6 +321,7 @@ class TestAutofixDiagnosis(unittest.IsolatedAsyncioTestCase):
         bot.tree.clear_commands.assert_called_once_with(guild=guild)
         bot.tree.sync.assert_awaited_once_with(guild=guild)
         self.assertTrue(hasattr(short_cog, "cmd_short_autofix"))
+        self.assertLessEqual(len(short_cog.cmd_short_autofix.description), 100)
 
 
 if __name__ == "__main__":

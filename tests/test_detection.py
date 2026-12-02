@@ -592,9 +592,9 @@ class TestFullSuiteLoggingResolution(unittest.TestCase):
     def test_short_commands_and_lambda_prefix(self):
         from src.cogs.admin import ShortCommands, SecurityAdmin
         self.assertTrue(hasattr(ShortCommands, "cmd_short_logs"))
-        self.assertTrue(hasattr(ShortCommands, "cmd_short_vcban"))
-        self.assertTrue(hasattr(ShortCommands, "cmd_short_vckick"))
-        self.assertTrue(hasattr(ShortCommands, "cmd_short_vctimeout"))
+        self.assertFalse(hasattr(ShortCommands, "cmd_short_vcban"))
+        self.assertFalse(hasattr(ShortCommands, "cmd_short_vckick"))
+        self.assertFalse(hasattr(ShortCommands, "cmd_short_vctimeout"))
         self.assertTrue(hasattr(ShortCommands, "cmd_short_lock"))
         self.assertTrue(hasattr(ShortCommands, "cmd_short_unlock"))
         self.assertTrue(hasattr(ShortCommands, "cmd_short_purge"))

@@ -10,13 +10,9 @@ from src.cogs.control_center import (
     QuarantineModal,
     UnquarantineModal,
     RestoreRolesModal,
-    VoiceKickModal,
-    VoiceTimeoutModal,
-    VoiceBanModal,
     LogSetupModal,
     SecurityControlView,
     QuarantineControlView,
-    VoiceControlView,
     LogsControlView,
     MasterPanelView,
     MasterDropdown
@@ -59,16 +55,6 @@ class TestControlCenterComponents(unittest.TestCase):
         self.assertIn("View Quarantined List", labels)
         self.assertIn("Quarantine Setup", labels)
 
-    def test_voice_control_view_structure(self):
-        view = VoiceControlView(self.bot, self.guild)
-        view.stop()
-        labels = [item.label for item in view.children if hasattr(item, "label")]
-        self.assertIn("Disconnect / Kick", labels)
-        self.assertIn("Voice Timeout", labels)
-        self.assertIn("Voice Ban", labels)
-        self.assertIn("Active VC Bans List", labels)
-        self.assertIn("Voice Guard (Toggle)", labels)
-
     def test_logs_control_view_structure(self):
         view = LogsControlView(self.bot, self.guild)
         view.stop()
@@ -86,7 +72,7 @@ class TestControlCenterComponents(unittest.TestCase):
         values = [opt.value for opt in dd.options]
         self.assertIn("security", values)
         self.assertIn("quarantine", values)
-        self.assertIn("voice", values)
+        self.assertNotIn("voice", values)
         self.assertIn("logs", values)
         self.assertIn("trusted", values)
         self.assertNotIn("bypasses", values)
@@ -100,16 +86,6 @@ class TestControlCenterComponents(unittest.TestCase):
 
         rrm = RestoreRolesModal(self.bot)
         self.assertEqual(rrm.title, "♻️ Restore Lost Roles")
-
-        vkm = VoiceKickModal(self.bot)
-        self.assertEqual(vkm.title, "🔌 Voice Disconnect / Kick")
-
-        vtm = VoiceTimeoutModal(self.bot)
-        self.assertEqual(vtm.title, "🔇 Voice Channel Timeout")
-        self.assertEqual(vtm.duration_input.default, "15")
-
-        vbm = VoiceBanModal(self.bot)
-        self.assertEqual(vbm.title, "⛔ Voice Channel Ban")
 
         lsm = LogSetupModal(self.bot)
         self.assertEqual(lsm.prefix_input.default, "𝚲")

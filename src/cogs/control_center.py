@@ -170,143 +170,6 @@ class RestoreRolesModal(ui.Modal, title="♻️ Restore Lost Roles"):
         await q_cog.slash_restore_roles(interaction, member=member)
 
 
-class VoiceKickModal(ui.Modal, title="🔌 Voice Disconnect / Kick"):
-    def __init__(self, bot: commands.Bot):
-        super().__init__()
-        self.bot = bot
-        self.target_input = ui.TextInput(
-            label="Target Member in Voice",
-            placeholder="User ID, @mention, or username",
-            required=True,
-            max_length=100
-        )
-        self.reason_input = ui.TextInput(
-            label="Reason",
-            placeholder="e.g. Soundboard spam, mic glitching, disruptive behavior",
-            required=False,
-            default="Disconnected via Voice Control Panel",
-            max_length=200
-        )
-        self.add_item(self.target_input)
-        self.add_item(self.reason_input)
-
-    async def on_submit(self, interaction: discord.Interaction):
-        member = await resolve_member_input(interaction.guild, self.target_input.value)
-        if not member:
-            await interaction.response.send_message(f"❌ Could not find member `{self.target_input.value}`.", ephemeral=True)
-            return
-
-        admin_cog = self.bot.get_cog("security")
-        if not admin_cog:
-            await interaction.response.send_message("❌ Admin module is not loaded.", ephemeral=True)
-            return
-
-        await admin_cog.cmd_vc_kick(interaction, member=member, reason=self.reason_input.value)
-
-
-class VoiceTimeoutModal(ui.Modal, title="🔇 Voice Channel Timeout"):
-    def __init__(self, bot: commands.Bot):
-        super().__init__()
-        self.bot = bot
-        self.target_input = ui.TextInput(
-            label="Target Member",
-            placeholder="User ID, @mention, or username",
-            required=True,
-            max_length=100
-        )
-        self.duration_input = ui.TextInput(
-            label="Duration in Minutes",
-            placeholder="e.g. 5, 15, 60, 1440",
-            required=True,
-            default="15",
-            max_length=6
-        )
-        self.reason_input = ui.TextInput(
-            label="Reason",
-            placeholder="Reason for voice timeout",
-            required=False,
-            default="Voice Timeout via Voice Control Panel",
-            max_length=200
-        )
-        self.add_item(self.target_input)
-        self.add_item(self.duration_input)
-        self.add_item(self.reason_input)
-
-    async def on_submit(self, interaction: discord.Interaction):
-        member = await resolve_member_input(interaction.guild, self.target_input.value)
-        if not member:
-            await interaction.response.send_message(f"❌ Could not find member `{self.target_input.value}`.", ephemeral=True)
-            return
-
-        try:
-            dur = int(self.duration_input.value.strip())
-        except ValueError:
-            await interaction.response.send_message("❌ Duration must be a valid number of minutes.", ephemeral=True)
-            return
-
-        admin_cog = self.bot.get_cog("security")
-        if not admin_cog:
-            await interaction.response.send_message("❌ Admin module is not loaded.", ephemeral=True)
-            return
-
-        await admin_cog.cmd_vc_timeout(interaction, member=member, duration_minutes=dur, reason=self.reason_input.value)
-
-
-class VoiceBanModal(ui.Modal, title="⛔ Voice Channel Ban"):
-    def __init__(self, bot: commands.Bot):
-        super().__init__()
-        self.bot = bot
-        self.target_input = ui.TextInput(
-            label="Target Member",
-            placeholder="User ID, @mention, or username",
-            required=True,
-            max_length=100
-        )
-        self.duration_input = ui.TextInput(
-            label="Duration in Hours (leave empty for permanent)",
-            placeholder="e.g. 24, 168 (7 days), or leave empty",
-            required=False,
-            max_length=6
-        )
-        self.reason_input = ui.TextInput(
-            label="Reason",
-            placeholder="Reason for banning from all voice channels",
-            required=False,
-            default="Voice Ban via Voice Control Panel",
-            max_length=200
-        )
-        self.add_item(self.target_input)
-        self.add_item(self.duration_input)
-        self.add_item(self.reason_input)
-
-    async def on_submit(self, interaction: discord.Interaction):
-        member = await resolve_member_input(interaction.guild, self.target_input.value)
-        if not member:
-            await interaction.response.send_message(f"❌ Could not find member `{self.target_input.value}`.", ephemeral=True)
-            return
-
-        dur_hours = None
-        if self.duration_input.value.strip():
-            try:
-                dur_hours = int(self.duration_input.value.strip())
-            except ValueError:
-                await interaction.response.send_message("❌ Duration must be a number of hours.", ephemeral=True)
-                return
-
-        admin_cog = self.bot.get_cog("security")
-        if not admin_cog:
-            await interaction.response.send_message("❌ Admin module is not loaded.", ephemeral=True)
-            return
-
-        await admin_cog.cmd_vc_ban(
-            interaction,
-            member=member,
-            duration_hours=dur_hours,
-            scope="server",
-            reason=self.reason_input.value
-        )
-
-
 class LogSetupModal(ui.Modal, title="🚀 Setup 33-Channel Logging Suite"):
     def __init__(self, bot: commands.Bot):
         super().__init__()
@@ -542,70 +405,6 @@ class QuarantineControlView(ui.View):
         await interaction.followup.send(msg, ephemeral=True)
 
 
-class VoiceControlView(ui.View):
-    """Interactive action buttons for the /voice Command Hub."""
-    def __init__(self, bot: commands.Bot, guild: discord.Guild):
-        super().__init__(timeout=600)
-        self.bot = bot
-        self.guild = guild
-
-    def _check_perms(self, interaction: discord.Interaction) -> bool:
-        user = interaction.user
-        return (
-            user.id == self.guild.owner_id or
-            bot_config.is_trusted(self.guild.id, user.id) or
-            (isinstance(user, discord.Member) and (user.guild_permissions.administrator or user.guild_permissions.moderate_members))
-        )
-
-    @ui.button(label="Disconnect / Kick", style=discord.ButtonStyle.danger, emoji="🔌", row=0)
-    async def kick_btn(self, interaction: discord.Interaction, button: ui.Button):
-        if not self._check_perms(interaction):
-            await interaction.response.send_message("❌ Moderator permissions required.", ephemeral=True)
-            return
-        await interaction.response.send_modal(VoiceKickModal(self.bot))
-
-    @ui.button(label="Voice Timeout", style=discord.ButtonStyle.primary, emoji="🔇", row=0)
-    async def timeout_btn(self, interaction: discord.Interaction, button: ui.Button):
-        if not self._check_perms(interaction):
-            await interaction.response.send_message("❌ Moderator permissions required.", ephemeral=True)
-            return
-        await interaction.response.send_modal(VoiceTimeoutModal(self.bot))
-
-    @ui.button(label="Voice Ban", style=discord.ButtonStyle.danger, emoji="⛔", row=0)
-    async def ban_btn(self, interaction: discord.Interaction, button: ui.Button):
-        if not self._check_perms(interaction):
-            await interaction.response.send_message("❌ Moderator permissions required.", ephemeral=True)
-            return
-        await interaction.response.send_modal(VoiceBanModal(self.bot))
-
-    @ui.button(label="Active VC Bans List", style=discord.ButtonStyle.secondary, emoji="📋", row=1)
-    async def list_btn(self, interaction: discord.Interaction, button: ui.Button):
-        if not self._check_perms(interaction):
-            await interaction.response.send_message("❌ Moderator permissions required.", ephemeral=True)
-            return
-        admin_cog = self.bot.get_cog("security")
-        if admin_cog:
-            await admin_cog.cmd_vc_banlist(interaction)
-        else:
-            await interaction.response.send_message("❌ Admin module not loaded.", ephemeral=True)
-
-    @ui.button(label="Voice Guard (Toggle)", style=discord.ButtonStyle.secondary, emoji="🛡️", row=1)
-    async def guard_btn(self, interaction: discord.Interaction, button: ui.Button):
-        if not self._check_perms(interaction):
-            await interaction.response.send_message("❌ Moderator permissions required.", ephemeral=True)
-            return
-        admin_cog = self.bot.get_cog("security")
-        if not admin_cog:
-            await interaction.response.send_message("❌ Admin module not loaded.", ephemeral=True)
-            return
-
-        vc = self.guild.voice_client
-        if vc and vc.is_connected():
-            await admin_cog.cmd_vc_guard_leave(interaction)
-        else:
-            await admin_cog.cmd_vc_guard_join(interaction)
-
-
 class LogsControlView(ui.View):
     """Interactive action buttons for the /logs Command Hub."""
     def __init__(self, bot: commands.Bot, guild: discord.Guild):
@@ -671,7 +470,6 @@ class MasterDropdown(ui.Select):
         options = [
             discord.SelectOption(label="Security & Anti-Nuke", description="8s velocity thresholds, dry-run, emergency lockdown", emoji="🛡️", value="security"),
             discord.SelectOption(label="Quarantine & Role Recovery", description="Isolate members, strip roles, restore saved roles", emoji="🔒", value="quarantine"),
-            discord.SelectOption(label="Voice Defense & 24/7 Guard", description="Voice bans, timeouts, 24/7 Voice Guard", emoji="🎙️", value="voice"),
             discord.SelectOption(label="33-Channel Logging Suite", description="Full setup, zero-creation sync, proxy bot logs", emoji="📜", value="logs"),
             discord.SelectOption(label="Trusted Members", description="Manage members with full bypass and command access", emoji="⭐", value="trusted"),
         ]
@@ -720,26 +518,6 @@ class MasterDropdown(ui.Select):
             )
             embed.set_footer(text="Karuppu Quarantine Subsystem")
             view = QuarantineControlView(self.bot, self.guild)
-            await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
-
-        elif choice == "voice":
-            vc = self.guild.voice_client
-            guard_status = f"Connected in #{vc.channel.name}" if (vc and vc.is_connected()) else "Disconnected"
-            punishments = await db.get_active_vc_punishments(self.guild.id)
-            embed = discord.Embed(
-                title="🎙️ Voice Channel Defense & 24/7 Guard Hub",
-                color=discord.Color.blue(),
-                description=(
-                    f"**24/7 Voice Guard:** `{guard_status}`\n"
-                    f"**Active Voice Punishments:** `{len(punishments)}` ban(s)/timeout(s)\n"
-                    f"**Voice Hopping Defense:** Stops rapid switching (>5 switches in 10s)\n"
-                    f"**Mic Glitch Defense:** Blocks macro popping (>=8 toggles in 4s)\n\n"
-                    f"*Click below to moderate voice channels or control Voice Guard.*"
-                ),
-                timestamp=now_utc
-            )
-            embed.set_footer(text="Karuppu Voice Defense Subsystem")
-            view = VoiceControlView(self.bot, self.guild)
             await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
 
         elif choice == "logs":
@@ -944,85 +722,6 @@ class ControlCenter(commands.Cog):
         embed.set_footer(text="Karuppu Velocity Defense Engine")
         view = SecurityControlView(self.bot, guild, interaction.user)
         await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
-
-    # 3. /voice (Unified Voice Defense & Guard Hub)
-    @app_commands.command(
-        name="voice",
-        description="Open Voice Moderation & 24/7 Guard Hub (or execute voice actions directly)."
-    )
-    @app_commands.describe(
-        action="Optional direct action",
-        member="Optional member target",
-        duration="Duration in minutes (for timeout) or hours (for ban)",
-        reason="Reason for moderation action"
-    )
-    @app_commands.choices(action=[
-        app_commands.Choice(name="Panel (Interactive Embed)", value="panel"),
-        app_commands.Choice(name="Kick / Disconnect", value="kick"),
-        app_commands.Choice(name="Timeout", value="timeout"),
-        app_commands.Choice(name="Ban", value="ban"),
-        app_commands.Choice(name="Untimeout / Clear", value="untimeout"),
-        app_commands.Choice(name="Unban", value="unban"),
-        app_commands.Choice(name="Guard Join", value="guard_join"),
-        app_commands.Choice(name="Guard Leave", value="guard_leave"),
-        app_commands.Choice(name="Banlist", value="banlist"),
-    ])
-    async def slash_voice(
-        self,
-        interaction: discord.Interaction,
-        action: Optional[app_commands.Choice[str]] = None,
-        member: Optional[discord.Member] = None,
-        duration: Optional[int] = None,
-        reason: Optional[str] = "Voice action via Staff Command"
-    ):
-        act = action.value if action else "panel"
-        admin_cog = self.bot.get_cog("security")
-
-        if act == "panel" or (not member and act not in ("guard_join", "guard_leave", "banlist")):
-            guild = interaction.guild
-            vc = guild.voice_client
-            guard_status = f"Connected in #{vc.channel.name}" if (vc and vc.is_connected()) else "Disconnected"
-            punishments = await db.get_active_vc_punishments(guild.id)
-
-            embed = discord.Embed(
-                title="🎙️ Voice Channel Defense & 24/7 Guard Hub",
-                color=discord.Color.blue(),
-                description=(
-                    f"**24/7 Voice Guard:** `{guard_status}`\n"
-                    f"**Active Voice Punishments:** `{len(punishments)}` active bans/timeouts\n"
-                    f"**VC Hopping Protection:** Active (>5 switches in 10s)\n"
-                    f"**Mic Glitch / Macro Defense:** Active (>=8 toggles in 4s)\n\n"
-                    f"*Click any button below to moderate voice or toggle Voice Guard:*"
-                ),
-                timestamp=datetime.now(timezone.utc)
-            )
-            embed.set_footer(text="Karuppu Voice Protection Suite")
-            view = VoiceControlView(self.bot, guild)
-            await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
-            return
-
-        if not admin_cog:
-            await interaction.response.send_message("❌ Admin module not loaded.", ephemeral=True)
-            return
-
-        # Direct execution paths
-        if act == "kick" and member:
-            await admin_cog.cmd_vc_kick(interaction, member=member, reason=reason)
-        elif act == "timeout" and member:
-            dur = duration or 15
-            await admin_cog.cmd_vc_timeout(interaction, member=member, duration_minutes=dur, reason=reason)
-        elif act == "ban" and member:
-            await admin_cog.cmd_vc_ban(interaction, member=member, duration_hours=duration, scope="server", reason=reason)
-        elif act == "untimeout" and member:
-            await admin_cog.cmd_vc_untimeout(interaction, member=member, reason=reason)
-        elif act == "unban" and member:
-            await admin_cog.cmd_vc_unban(interaction, user=member, reason=reason)
-        elif act == "guard_join":
-            await admin_cog.cmd_vc_guard_join(interaction)
-        elif act == "guard_leave":
-            await admin_cog.cmd_vc_guard_leave(interaction)
-        elif act == "banlist":
-            await admin_cog.cmd_vc_banlist(interaction)
 
     # Prefix commands for chat typing
     @commands.command(name="panel", aliases=["dashboard", "control", "cp"])

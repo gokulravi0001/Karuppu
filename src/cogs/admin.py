@@ -2262,24 +2262,6 @@ class ShortCommands(commands.Cog):
             font_style=font_style
         )
 
-    async def cmd_short_vcban(self, interaction: discord.Interaction, member: discord.Member, reason: Optional[str] = None, duration_hours: Optional[int] = None):
-        await self._call(self.admin.cmd_vc_ban, interaction, member=member, reason=reason, duration_hours=duration_hours)
-
-    async def cmd_short_vcunban(self, interaction: discord.Interaction, user: discord.User, reason: Optional[str] = None):
-        await self._call(self.admin.cmd_vc_unban, interaction, user=user, reason=reason)
-
-    async def cmd_short_vckick(self, interaction: discord.Interaction, member: discord.Member, reason: Optional[str] = None):
-        await self._call(self.admin.cmd_vc_kick, interaction, member=member, reason=reason)
-
-    async def cmd_short_vctimeout(self, interaction: discord.Interaction, member: discord.Member, duration_minutes: int, reason: Optional[str] = None):
-        await self._call(self.admin.cmd_vc_timeout, interaction, member=member, duration_minutes=duration_minutes, reason=reason)
-
-    async def cmd_short_vcuntimeout(self, interaction: discord.Interaction, member: discord.Member, reason: Optional[str] = None):
-        await self._call(self.admin.cmd_vc_untimeout, interaction, member=member, reason=reason)
-
-    async def cmd_short_vcbans(self, interaction: discord.Interaction):
-        await self._call(self.admin.cmd_vc_banlist, interaction)
-
     async def cmd_short_lock(self, interaction: discord.Interaction, duration_minutes: Optional[int] = 30, reason: Optional[str] = "Emergency containment"):
         await self._call(self.admin.cmd_lockdown, interaction, duration_minutes=duration_minutes, reason=reason)
 

@@ -470,12 +470,13 @@ class SecurityAdmin(commands.Cog, name="security"):
     @trusted_group.command(name="add", description="[Owner/Admin Only] Designate a trusted member (bypasses security & runs commands without perms).")
     @app_commands.describe(user="The member to designate as trusted")
     async def trusted_add(self, interaction: discord.Interaction, user: discord.Member):
+        await interaction.response.defer(ephemeral=True)
         if not self._check_admin_or_owner(interaction):
-            await interaction.response.send_message("❌ **Access Denied**: Only the Server Owner or Administrators can designate trusted members.", ephemeral=True)
+            await interaction.followup.send("❌ **Access Denied**: Only the Server Owner or Administrators can designate trusted members.", ephemeral=True)
             return
 
         if user.bot:
-            await interaction.response.send_message("❌ Bots cannot be designated as trusted members.", ephemeral=True)
+            await interaction.followup.send("❌ Bots cannot be designated as trusted members.", ephemeral=True)
             return
 
         bot_config.add_trusted_cache(interaction.guild_id, user.id)
@@ -492,13 +493,14 @@ class SecurityAdmin(commands.Cog, name="security"):
             timestamp=datetime.now(timezone.utc)
         )
         embed.set_footer(text=f"Authorized by {interaction.user}")
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @trusted_group.command(name="remove", description="[Owner/Admin Only] Revoke a member's trusted status.")
     @app_commands.describe(user="The member to remove from trusted list")
     async def trusted_remove(self, interaction: discord.Interaction, user: discord.Member):
+        await interaction.response.defer(ephemeral=True)
         if not self._check_admin_or_owner(interaction):
-            await interaction.response.send_message("❌ **Access Denied**: Only the Server Owner or Administrators can manage trusted members.", ephemeral=True)
+            await interaction.followup.send("❌ **Access Denied**: Only the Server Owner or Administrators can manage trusted members.", ephemeral=True)
             return
 
         bot_config.remove_trusted_cache(interaction.guild_id, user.id)
@@ -510,12 +512,13 @@ class SecurityAdmin(commands.Cog, name="security"):
             description=f"**{user.mention} (`{user.id}`)** has been removed from this server's trusted members list.",
             timestamp=datetime.now(timezone.utc)
         )
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @trusted_group.command(name="list", description="List all trusted members in this server.")
     async def trusted_list(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
         if not self._check_mod(interaction):
-            await interaction.response.send_message("❌ Moderator, Administrator, or Trusted Member status required to view list.", ephemeral=True)
+            await interaction.followup.send("❌ Moderator, Administrator, or Trusted Member status required to view list.", ephemeral=True)
             return
 
         members = await db.get_trusted_members(interaction.guild_id)
@@ -538,7 +541,7 @@ class SecurityAdmin(commands.Cog, name="security"):
             timestamp=datetime.now(timezone.utc)
         )
         embed.set_footer(text=f"Total: {len(members)} trusted members")
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     # ==========================================
     # PER-SERVER BOT PFP / LOGO CUSTOMIZATION

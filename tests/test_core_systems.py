@@ -323,6 +323,41 @@ class TestAutofixDiagnosis(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(hasattr(short_cog, "cmd_short_autofix"))
         self.assertLessEqual(len(short_cog.cmd_short_autofix.description), 100)
 
+    def test_all_slash_commands_meet_discord_limits(self):
+        import inspect
+        from unittest.mock import MagicMock
+        from discord import app_commands
+        from discord.ext import commands
+        from src.cogs.admin import SecurityAdmin, ShortCommands
+        from src.cogs.control_center import ControlCenter
+        from src.cogs.quarantine import QuarantineSystem
+        from src.cogs.help import SecurityHelp
+
+        bot = MagicMock(spec=commands.Bot)
+        admin = SecurityAdmin(bot)
+        cogs = [admin, ShortCommands(bot, admin), ControlCenter(bot), QuarantineSystem(bot), SecurityHelp(bot)]
+
+        checked = 0
+
+        def _check(cmd):
+            nonlocal checked
+            if isinstance(cmd, app_commands.Group):
+                self.assertLessEqual(len(cmd.description), 100, f"Group {cmd.name} description > 100 chars")
+                for sub in cmd.commands:
+                    _check(sub)
+            else:
+                checked += 1
+                self.assertLessEqual(len(cmd.description), 100, f"Command /{cmd.name} description > 100 chars")
+                self.assertTrue(inspect.iscoroutinefunction(cmd.callback), f"Command /{cmd.name} callback is not async")
+                for param in cmd.parameters:
+                    self.assertLessEqual(len(param.description or ""), 100, f"Param {param.name} in /{cmd.name} > 100 chars")
+
+        for cog in cogs:
+            for cmd in cog.get_app_commands():
+                _check(cmd)
+
+        self.assertGreaterEqual(checked, 10)
+
 
 if __name__ == "__main__":
     unittest.main()

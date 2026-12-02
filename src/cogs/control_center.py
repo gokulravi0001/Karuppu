@@ -632,6 +632,7 @@ class ControlCenter(commands.Cog):
         description="Open the Master Interactive Security Control Center & Dashboard."
     )
     async def slash_panel(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
         user = interaction.user
         is_mod = (
             user.id == interaction.guild.owner_id or
@@ -639,7 +640,7 @@ class ControlCenter(commands.Cog):
             (isinstance(user, discord.Member) and (user.guild_permissions.administrator or user.guild_permissions.moderate_members))
         )
         if not is_mod:
-            await interaction.response.send_message("❌ Moderator or Administrator permissions required to access the Control Center.", ephemeral=True)
+            await interaction.followup.send("❌ Moderator or Administrator permissions required to access the Control Center.", ephemeral=True)
             return
 
         guild = interaction.guild
@@ -680,7 +681,7 @@ class ControlCenter(commands.Cog):
         )
         embed.set_footer(text="Karuppu Security 2.0 • Minimalist Interactive Suite")
         view = MasterPanelView(self.bot, guild, interaction.user)
-        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 
     # 2. /security (Unified Security Hub)
     @app_commands.command(
@@ -688,6 +689,7 @@ class ControlCenter(commands.Cog):
         description="Open the Security & Anti-Nuke Control Embed."
     )
     async def slash_security(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
         user = interaction.user
         is_mod = (
             user.id == interaction.guild.owner_id or
@@ -695,7 +697,7 @@ class ControlCenter(commands.Cog):
             (isinstance(user, discord.Member) and (user.guild_permissions.administrator or user.guild_permissions.moderate_members))
         )
         if not is_mod:
-            await interaction.response.send_message("❌ Moderator permissions required.", ephemeral=True)
+            await interaction.followup.send("❌ Moderator permissions required.", ephemeral=True)
             return
 
         guild = interaction.guild
@@ -721,7 +723,7 @@ class ControlCenter(commands.Cog):
         )
         embed.set_footer(text="Karuppu Velocity Defense Engine")
         view = SecurityControlView(self.bot, guild, interaction.user)
-        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 
     # Prefix commands for chat typing
     @commands.command(name="panel", aliases=["dashboard", "control", "cp"])

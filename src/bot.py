@@ -226,13 +226,15 @@ class SecurityBot(commands.Bot):
 
         # 6. Global Slash Command Error Handler
         async def on_tree_error(interaction: discord.Interaction, error: discord.app_commands.AppCommandError):
+            if isinstance(error, discord.app_commands.CheckFailure) and interaction.response.is_done():
+                return
             logger.error("Slash command error in '%s': %s", interaction.command.name if interaction.command else "Unknown", error, exc_info=error)
             try:
                 cmd_name = interaction.command.name if interaction.command else "command"
                 if isinstance(error, discord.app_commands.CommandNotFound):
                     err_text = (
                         f"ℹ️ Command `/{cmd_name}` is outdated or has been consolidated.\n"
-                        f"👉 **Available Hubs:** `/panel` • `/security` • `/logs` • `/logsync` • `/quarantine` • `/voice`"
+                        f"👉 **Available Hubs:** `/panel` • `/security` • `/logs` • `/logsync` • `/autofix` • `/quarantine` • `/trusted` • `/pfp`"
                     )
                 else:
                     err_text = f"❌ Command error: `{error}`"
@@ -245,59 +247,99 @@ class SecurityBot(commands.Bot):
 
         self.tree.on_error = on_tree_error
 
-        # 7. Global Pre-Execution Interaction Guard (Blacklist, Maintenance, Cooldown, Feature Toggles)
+        # 7. Global Pre-Execution Interaction Guard (Cached for sub-millisecond response < 3s Discord window)
+        import time as _time
+        _guard_cache: Dict[str, Any] = {"ts": 0.0, "offline": {}, "bl_user": {}, "bl_guild": {}, "maint": None, "mod": {}}
+
+        async def _cached_check(bucket: str, key: Any, loader):
+            now = _time.monotonic()
+            if now - _guard_cache["ts"] > 10.0:
+                _guard_cache["ts"] = now
+                _guard_cache["offline"].clear()
+                _guard_cache["bl_user"].clear()
+                _guard_cache["bl_guild"].clear()
+                _guard_cache["maint"] = None
+                _guard_cache["mod"].clear()
+            if bucket == "maint":
+                if _guard_cache["maint"] is None:
+                    _guard_cache["maint"] = await loader()
+                return _guard_cache["maint"]
+            store = _guard_cache[bucket]
+            if key not in store:
+                store[key] = await loader()
+            return store[key]
+
         async def global_interaction_check(interaction: discord.Interaction) -> bool:
             user_id = interaction.user.id
             guild_id = interaction.guild_id
 
-            # 0. Per-Server Offline Mode Check (blocks ALL commands in offline server)
-            if guild_id and await db.get_system_state(f"guild_offline_{guild_id}") == "true":
-                return False
+            try:
+                # 0. Per-Server Offline Mode Check
+                if guild_id:
+                    is_offline = await _cached_check(
+                        "offline", guild_id,
+                        lambda: db.get_system_state(f"guild_offline_{guild_id}")
+                    )
+                    if is_offline == "true":
+                        if not interaction.response.is_done():
+                            await interaction.response.send_message("⛔ This server is currently in offline mode.", ephemeral=True)
+                        return False
 
-            # A. Entity Blacklist Enforcement
-            if await db.is_blacklisted("user", user_id):
-                await interaction.response.send_message(i18n.get("blacklisted_user"), ephemeral=True)
-                return False
-            if guild_id and await db.is_blacklisted("guild", guild_id):
-                await interaction.response.send_message(i18n.get("blacklisted_guild"), ephemeral=True)
-                return False
+                # A. Entity Blacklist Enforcement
+                if await _cached_check("bl_user", user_id, lambda: db.is_blacklisted("user", user_id)):
+                    if not interaction.response.is_done():
+                        await interaction.response.send_message(i18n.get("blacklisted_user"), ephemeral=True)
+                    return False
+                if guild_id and await _cached_check("bl_guild", guild_id, lambda: db.is_blacklisted("guild", guild_id)):
+                    if not interaction.response.is_done():
+                        await interaction.response.send_message(i18n.get("blacklisted_guild"), ephemeral=True)
+                    return False
 
-            # B. Global & Auto Maintenance Mode Check
-            maint_state = await db.get_system_state("maintenance_mode")
-            if auto_maintenance_monitor.is_tripped or maint_state == "true":
+                # B. Global & Auto Maintenance Mode Check
+                maint_state = await _cached_check("maint", "maint", lambda: db.get_system_state("maintenance_mode"))
+                if auto_maintenance_monitor.is_tripped or maint_state == "true":
+                    if not security_manager.is_developer(user_id):
+                        maint_msg = i18n.get("maintenance_active")
+                        if auto_maintenance_monitor.trip_reason:
+                            maint_msg += f"\n\n*Auto-trip reason:* `{auto_maintenance_monitor.trip_reason}`"
+                        if not interaction.response.is_done():
+                            await interaction.response.send_message(maint_msg, ephemeral=True)
+                        return False
+
+                # C. Rate Limiting / Command Cooldown Enforcement
                 if not security_manager.is_developer(user_id):
-                    maint_msg = i18n.get("maintenance_active")
-                    if auto_maintenance_monitor.trip_reason:
-                        maint_msg += f"\n\n*Auto-trip reason:* `{auto_maintenance_monitor.trip_reason}`"
-                    await interaction.response.send_message(maint_msg, ephemeral=True)
-                    return False
+                    cmd_name = interaction.command.name if interaction.command else "interaction"
+                    is_cd, remaining = cooldown_manager.check_cooldown(guild_id, user_id, cmd_name)
+                    if is_cd:
+                        if not interaction.response.is_done():
+                            await interaction.response.send_message(
+                                i18n.get("cooldown_notice", remaining=remaining),
+                                ephemeral=True
+                            )
+                        return False
 
-            # C. Rate Limiting / Command Cooldown Enforcement
-            if not security_manager.is_developer(user_id):
-                cmd_name = interaction.command.name if interaction.command else "interaction"
-                is_cd, remaining = cooldown_manager.check_cooldown(guild_id, user_id, cmd_name)
-                if is_cd:
-                    await interaction.response.send_message(
-                        i18n.get("cooldown_notice", remaining=remaining),
-                        ephemeral=True
-                    )
-                    return False
-
-            # D. Modular Feature Toggle Check
-            if guild_id and interaction.command:
-                cmd_to_module = {
-                    "quarantine": "quarantine",
-                    "voice": "voice_protection",
-                    "logs": "logging_system",
-                    "logsync": "logging_system"
-                }
-                mod_name = cmd_to_module.get(interaction.command.name)
-                if mod_name and not await db.is_module_enabled(guild_id, mod_name):
-                    await interaction.response.send_message(
-                        i18n.get("module_disabled", module=mod_name),
-                        ephemeral=True
-                    )
-                    return False
+                # D. Modular Feature Toggle Check
+                if guild_id and interaction.command:
+                    cmd_to_module = {
+                        "quarantine": "quarantine",
+                        "logs": "logging_system",
+                        "logsync": "logging_system"
+                    }
+                    mod_name = cmd_to_module.get(interaction.command.name)
+                    if mod_name:
+                        enabled = await _cached_check(
+                            "mod", (guild_id, mod_name),
+                            lambda: db.is_module_enabled(guild_id, mod_name)
+                        )
+                        if not enabled:
+                            if not interaction.response.is_done():
+                                await interaction.response.send_message(
+                                    i18n.get("module_disabled", module=mod_name),
+                                    ephemeral=True
+                                )
+                            return False
+            except Exception as check_err:
+                logger.error("global_interaction_check error (allowing command): %s", check_err)
 
             return True
 

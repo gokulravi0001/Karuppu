@@ -896,9 +896,10 @@ class QuarantineSystem(commands.Cog, name="quarantine"):
         reason="Reason for placing member in quarantine (optional)"
     )
     async def slash_quarantine(self, interaction: discord.Interaction, member: Optional[discord.Member] = None, reason: Optional[str] = "Quarantined by staff"):
+        await interaction.response.defer(ephemeral=True)
         if member is None:
             if not self._is_admin_or_owner(interaction.user, interaction.guild):
-                await interaction.response.send_message("❌ Administrator or Server Owner permissions required.", ephemeral=True)
+                await interaction.followup.send("❌ Administrator or Server Owner permissions required.", ephemeral=True)
                 return
             from src.cogs.control_center import QuarantineControlView
             records = await db.get_all_quarantined(interaction.guild.id)
@@ -916,10 +917,9 @@ class QuarantineSystem(commands.Cog, name="quarantine"):
             )
             embed.set_footer(text="Karuppu Quarantine Subsystem")
             view = QuarantineControlView(self.bot, interaction.guild)
-            await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+            await interaction.followup.send(embed=embed, view=view, ephemeral=True)
             return
 
-        await interaction.response.defer(ephemeral=True)
         if not self._is_admin_or_owner(interaction.user, interaction.guild):
             await interaction.followup.send("❌ Only **Server Owners** and **Administrators** can quarantine members.", ephemeral=True)
             return

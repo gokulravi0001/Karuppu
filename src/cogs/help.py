@@ -131,6 +131,7 @@ HELP_PAGES = {
         "color": discord.Color.teal(),
         "description": (
             "### ⚡ Ultra-Fast Short Commands (Top-Level)\n"
+            "• `/autofix [create_missing_logs]` or `!autofix` — Total diagnosis & auto-fix (checks/fixes logs, removes duplicate commands, syncs caches & verifies all commands).\n"
             "• `/logs [role]` or `!logs` — 1-Click 32-channel suite with `log-` prefix!\n"
             "• `/lock [mins] [reason]` — Emergency server lockdown.\n"
             "• `/unlock` — Lift active server lockdown.\n"

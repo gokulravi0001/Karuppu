@@ -231,5 +231,97 @@ class TestServerBotPfp(unittest.IsolatedAsyncioTestCase):
         args, _ = interaction.response.send_message.call_args
         self.assertIn("Access Denied", args[0])
 
+
+class TestAutofixDiagnosis(unittest.IsolatedAsyncioTestCase):
+    async def test_run_autofix_repairs_logs_dedups_and_verifies_commands(self):
+        from unittest.mock import AsyncMock, MagicMock, patch
+        import discord
+        from discord import app_commands
+        from src.cogs.admin import SecurityAdmin, ShortCommands
+        from src.config import bot_config
+
+        bot = MagicMock()
+        bot.extensions = {
+            "src.cogs.trust_gate": object(), "src.cogs.voice_protection": object(),
+            "src.cogs.raid_detector": object(), "src.cogs.spam_detector": object(),
+            "src.cogs.anti_nuke": object(), "src.cogs.link_filter": object(),
+            "src.cogs.attachment_scanner": object(), "src.cogs.invite_filter": object(),
+            "src.cogs.account_anomaly": object(), "src.cogs.name_sanitizer": object(),
+            "src.cogs.webhook_guard": object(), "src.cogs.lockdown": object(),
+            "src.cogs.quarantine": object(), "src.cogs.admin": object(),
+            "src.cogs.control_center": object(), "src.cogs.help": object(),
+            "src.cogs.logging_system": object(),
+        }
+        bot.extension_errors = {}
+        log_cog = MagicMock()
+        log_cog._get_target_channel = MagicMock()
+        bot.get_cog.side_effect = lambda name: log_cog if name == "LoggingSystem" else None
+        bot.cogs = {"LoggingSystem": log_cog}
+
+        async def _dummy_cb(interaction):
+            pass
+
+        cmd_ok = MagicMock(spec=app_commands.Command)
+        cmd_ok.name = "autofix"
+        cmd_ok.callback = _dummy_cb
+        cmd_ok.binding = None
+
+        cmd_stale = MagicMock(spec=app_commands.Command)
+        cmd_stale.name = "old_duplicate"
+
+        bot.tree = MagicMock()
+        bot.tree.get_commands.side_effect = lambda guild=None: [cmd_ok, cmd_stale, cmd_stale] if guild else [cmd_ok]
+        bot.tree.clear_commands = MagicMock()
+        bot.tree.copy_global_to = MagicMock()
+        bot.tree.sync = AsyncMock(return_value=[cmd_ok])
+
+        admin_cog = SecurityAdmin(bot)
+        short_cog = ShortCommands(bot, admin_cog)
+
+        guild = MagicMock(spec=discord.Guild)
+        guild.id = 555666777
+        guild.name = "DiagServer"
+        guild.owner_id = 111111111
+        guild.me = MagicMock()
+        guild.me.guild_permissions = discord.Permissions.all()
+        guild.get_role = MagicMock(return_value=None)
+
+        # Log channel with missing send_messages permission -> should be repaired
+        bad_log_ch = MagicMock(spec=discord.TextChannel)
+        bad_log_ch.id = 444444
+        bad_log_ch.mention = "#log-security"
+        bad_log_ch.permissions_for = MagicMock(return_value=discord.Permissions(view_channel=True, send_messages=False))
+        bad_log_ch.set_permissions = AsyncMock()
+        guild.get_channel.side_effect = lambda cid: bad_log_ch if cid == 444444 else None
+
+        actor = MagicMock(spec=discord.Member)
+        actor.id = 111111111
+
+        admin_cog.sync_existing_log_channels = AsyncMock(return_value=(1, None, {"security": bad_log_ch}, ["messages"]))
+
+        fake_conn = MagicMock()
+        fake_conn.execute = AsyncMock()
+        fake_conn.commit = AsyncMock()
+        fake_ctx = MagicMock()
+        fake_ctx.__aenter__ = AsyncMock(return_value=fake_conn)
+        fake_ctx.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("src.cogs.admin.db.get_health_metrics", new=AsyncMock(return_value={"latency_ms": 1.2, "journal_mode": "WAL"})), \
+             patch("src.cogs.admin.db.get_guild_settings", new=AsyncMock(return_value={})), \
+             patch("src.cogs.admin.db.get_trusted_members", new=AsyncMock(return_value=[])), \
+             patch("src.cogs.admin.db.get_all_quarantined", new=AsyncMock(return_value=[])), \
+             patch("src.cogs.admin.db.get_all_guild_log_channels", new=AsyncMock(return_value=[{"guild_id": 555666777, "log_type": "stale_key", "channel_id": 999999}, {"guild_id": 555666777, "log_type": "security", "channel_id": 444444}])), \
+             patch("src.cogs.admin.db.get_connection", return_value=fake_ctx), \
+             patch("src.cogs.admin.db.set_alert_channel", new=AsyncMock()), \
+             patch("src.cogs.admin.db.log_admin_action", new=AsyncMock()):
+            embed = await admin_cog.run_autofix(guild, actor, create_missing_logs=False)
+
+        self.assertIn("Total System Diagnosis", embed.title)
+        bad_log_ch.set_permissions.assert_awaited_once()
+        bot.tree.clear_commands.assert_called_once_with(guild=guild)
+        bot.tree.sync.assert_awaited_once_with(guild=guild)
+        self.assertTrue(hasattr(short_cog, "cmd_short_autofix"))
+
+
 if __name__ == "__main__":
     unittest.main()

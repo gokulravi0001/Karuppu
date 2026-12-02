@@ -2,6 +2,7 @@
 Handles owner-only bypass configuration, lockdown triggers, dry-run toggles, and security health audits.
 """
 import asyncio
+import inspect
 import logging
 import re
 import unicodedata
@@ -1838,6 +1839,357 @@ class SecurityAdmin(commands.Cog, name="security"):
 
         return len(bound_channels), category, bound_channels, missing
 
+    async def run_autofix(
+        self,
+        guild: discord.Guild,
+        actor: Union[discord.Member, discord.User],
+        create_missing_logs: bool = False
+    ) -> discord.Embed:
+        """Performs a complete system diagnosis and auto-repair for logs, commands, caches, and permissions."""
+        issues_found = 0
+        fixes_applied: List[str] = []
+        warnings: List[str] = []
+
+        # ------------------------------------------
+        # 1. EXTENSIONS & COGS DIAGNOSIS / RECOVERY
+        # ------------------------------------------
+        expected_extensions = [
+            "src.cogs.trust_gate", "src.cogs.voice_protection", "src.cogs.raid_detector",
+            "src.cogs.spam_detector", "src.cogs.anti_nuke", "src.cogs.link_filter",
+            "src.cogs.attachment_scanner", "src.cogs.invite_filter", "src.cogs.account_anomaly",
+            "src.cogs.name_sanitizer", "src.cogs.webhook_guard", "src.cogs.lockdown",
+            "src.cogs.quarantine", "src.cogs.admin", "src.cogs.control_center",
+            "src.cogs.help", "src.cogs.logging_system"
+        ]
+        reloaded_exts = []
+        failed_exts = []
+        for ext in expected_extensions:
+            if ext not in self.bot.extensions:
+                issues_found += 1
+                try:
+                    await self.bot.load_extension(ext)
+                    self.bot.extension_errors.pop(ext, None)
+                    reloaded_exts.append(ext.split(".")[-1])
+                    fixes_applied.append(f"Reloaded missing extension `{ext.split('.')[-1]}`")
+                except Exception as ext_err:
+                    failed_exts.append(f"`{ext.split('.')[-1]}`: {ext_err}")
+
+        ext_loaded_count = sum(1 for ext in expected_extensions if ext in self.bot.extensions)
+        if failed_exts:
+            warnings.extend(failed_exts[:3])
+
+        # ------------------------------------------
+        # 2. DATABASE & IN-MEMORY CACHE SYNC
+        # ------------------------------------------
+        db_status_line = "✅ Healthy"
+        try:
+            health = await db.get_health_metrics()
+            db_latency = health.get("latency_ms", 0)
+            journal = health.get("journal_mode", "WAL")
+
+            # Refresh per-guild settings cache from SQLite
+            fresh_settings = await db.get_guild_settings(guild.id)
+            if fresh_settings:
+                bot_config.guild_settings_cache[guild.id] = fresh_settings
+
+            # Refresh trusted members cache for this guild
+            trusted_rows = await db.get_trusted_members(guild.id)
+            for row in trusted_rows:
+                bot_config.add_trusted_cache(guild.id, row["user_id"])
+
+            # Refresh quarantine cache for this guild
+            q_rows = await db.get_all_quarantined(guild.id)
+            for q in q_rows:
+                bot_config.quarantine_cache[(guild.id, q["user_id"])] = q
+
+            db_status_line = f"✅ Connected (`{journal}`, `{db_latency}ms`) • Caches synced"
+        except Exception as db_err:
+            issues_found += 1
+            db_status_line = f"❌ Error: `{db_err}`"
+            warnings.append(f"Database sync error: {db_err}")
+
+        # ------------------------------------------
+        # 3. LOGGING SUITE DIAGNOSIS & AUTO-REPAIR
+        # ------------------------------------------
+        stale_removed = 0
+        perms_repaired = 0
+
+        # 3a. Purge stale/deleted channel bindings from cache and SQLite
+        existing_db_rows = await db.get_all_guild_log_channels(guild.id)
+        stale_keys = []
+        for row in existing_db_rows:
+            ltype = row.get("log_type")
+            ch_id = row.get("channel_id")
+            if ltype and ch_id and not guild.get_channel(ch_id):
+                stale_keys.append(ltype)
+                bot_config.guild_log_channels_cache.pop((guild.id, ltype), None)
+        if stale_keys:
+            issues_found += len(stale_keys)
+            try:
+                async with db.get_connection() as conn:
+                    for lk in stale_keys:
+                        await conn.execute(
+                            "DELETE FROM guild_log_channels WHERE guild_id = ? AND log_type = ?",
+                            (guild.id, lk)
+                        )
+                    await conn.commit()
+                stale_removed = len(stale_keys)
+                fixes_applied.append(f"Removed {stale_removed} deleted/stale log channel binding(s)")
+            except Exception as e:
+                warnings.append(f"Could not purge stale log keys: {e}")
+
+        # 3b. Zero-creation sync to bind all matching existing channels
+        bound_count, category, bound_map, missing_keys = await self.sync_existing_log_channels(guild)
+        total_logs = len(FULL_LOG_CHANNELS)
+
+        # 3c. Optionally create missing channels if requested
+        if create_missing_logs and missing_keys:
+            issues_found += len(missing_keys)
+            try:
+                success, err, _, new_count, _ = await self._execute_setup_full_suite(guild)
+                if success:
+                    bound_count, category, bound_map, missing_keys = await self.sync_existing_log_channels(guild)
+                    fixes_applied.append(f"Created & bound missing log channels (now `{bound_count}/{total_logs}`)")
+                elif err:
+                    warnings.append(f"Log suite creation notice: {err}")
+            except Exception as setup_err:
+                warnings.append(f"Failed creating missing logs: {setup_err}")
+
+        # 3d. Verify and repair bot permissions on all bound log channels
+        me = guild.me
+        for ch_key, ch in bound_map.items():
+            if not me:
+                continue
+            perms = ch.permissions_for(me)
+            if not (perms.view_channel and perms.send_messages and perms.embed_links):
+                issues_found += 1
+                if me.guild_permissions.manage_channels or me.guild_permissions.manage_roles:
+                    try:
+                        await ch.set_permissions(
+                            me,
+                            view_channel=True,
+                            send_messages=True,
+                            embed_links=True,
+                            read_message_history=True,
+                            reason="Karuppu /autofix log channel permission repair"
+                        )
+                        perms_repaired += 1
+                    except Exception:
+                        warnings.append(f"Missing send permissions in {ch.mention}")
+                else:
+                    warnings.append(f"Missing send permissions in {ch.mention}")
+
+        if perms_repaired > 0:
+            fixes_applied.append(f"Repaired bot send/embed permissions in {perms_repaired} log channel(s)")
+
+        # 3e. Verify/auto-repair alert_channel_id
+        g_settings = bot_config.guild_settings_cache.get(guild.id, {})
+        alert_id = g_settings.get("alert_channel_id")
+        if not alert_id or not guild.get_channel(alert_id):
+            fallback_ch = bound_map.get("security") or bound_map.get("antinuke") or bound_map.get("mod")
+            if fallback_ch:
+                issues_found += 1
+                await db.set_alert_channel(guild.id, fallback_ch.id)
+                bot_config.guild_settings_cache.setdefault(guild.id, {})["alert_channel_id"] = fallback_ch.id
+                fixes_applied.append(f"Auto-bound missing Alert Channel to {fallback_ch.mention}")
+
+        # 3f. Verify LoggingSystem cog health
+        log_cog = self.bot.get_cog("LoggingSystem")
+        log_cog_ok = log_cog is not None and hasattr(log_cog, "_get_target_channel")
+        if not log_cog_ok:
+            issues_found += 1
+            warnings.append("LoggingSystem cog is not active")
+
+        # ------------------------------------------
+        # 4. DUPLICATE COMMAND REMOVAL & FULL COMMAND HEALTH CHECK
+        # ------------------------------------------
+        global_cmds = self.bot.tree.get_commands()
+        guild_cmds_before = self.bot.tree.get_commands(guild=guild)
+
+        # Detect duplicate names or stale guild-scoped commands not in global registry
+        global_names = [c.name for c in global_cmds]
+        guild_names = [c.name for c in guild_cmds_before]
+        dup_names = [n for n in set(guild_names) if guild_names.count(n) > 1]
+        stale_cmd_names = [n for n in guild_names if n not in global_names]
+        duplicates_detected = len(dup_names) + len(stale_cmd_names)
+        if duplicates_detected > 0:
+            issues_found += duplicates_detected
+
+        # Deduplicate & re-sync guild command tree cleanly
+        synced_count = len(global_cmds)
+        sync_error = None
+        try:
+            self.bot.tree.clear_commands(guild=guild)
+            self.bot.tree.copy_global_to(guild=guild)
+            synced = await self.bot.tree.sync(guild=guild)
+            synced_count = len(synced)
+            if duplicates_detected > 0:
+                fixes_applied.append(f"Cleared {duplicates_detected} duplicate/stale command(s) & synced `{synced_count}` commands")
+            else:
+                fixes_applied.append(f"Synced `{synced_count}` slash commands cleanly (0 duplicates)")
+        except Exception as sync_err:
+            issues_found += 1
+            sync_error = str(sync_err)
+            warnings.append(f"Command tree sync warning: {sync_err}")
+
+        # Validate every command & subcommand callback + cog binding
+        broken_cmds: List[str] = []
+        verified_cmds = 0
+
+        def _validate_cmd(cmd_obj, prefix: str = ""):
+            nonlocal verified_cmds, issues_found
+            if isinstance(cmd_obj, app_commands.Group):
+                for sub in cmd_obj.commands:
+                    _validate_cmd(sub, prefix=f"{prefix}{cmd_obj.name} ")
+            else:
+                full_name = f"/{prefix}{cmd_obj.name}"
+                cb = getattr(cmd_obj, "callback", None)
+                if cb is None or not inspect.iscoroutinefunction(cb):
+                    issues_found += 1
+                    broken_cmds.append(f"{full_name} (invalid callback)")
+                elif cmd_obj.binding is not None and cmd_obj.binding.__class__.__name__ not in self.bot.cogs and getattr(cmd_obj.binding, "qualified_name", None) not in self.bot.cogs:
+                    issues_found += 1
+                    broken_cmds.append(f"{full_name} (unbound cog)")
+                else:
+                    verified_cmds += 1
+
+        for c in global_cmds:
+            _validate_cmd(c)
+
+        if broken_cmds:
+            warnings.append("Broken commands: " + ", ".join(broken_cmds[:5]))
+
+        # ------------------------------------------
+        # 5. BOT PERMISSIONS & QUARANTINE READINESS
+        # ------------------------------------------
+        missing_bot_perms: List[str] = []
+        if me:
+            gp = me.guild_permissions
+            required_perms = [
+                ("manage_roles", "Manage Roles"),
+                ("manage_channels", "Manage Channels"),
+                ("view_audit_log", "View Audit Log"),
+                ("kick_members", "Kick Members"),
+                ("ban_members", "Ban Members"),
+                ("moderate_members", "Timeout Members"),
+                ("manage_messages", "Manage Messages"),
+            ]
+            for attr, label in required_perms:
+                if not getattr(gp, attr, False):
+                    missing_bot_perms.append(label)
+        if missing_bot_perms:
+            issues_found += len(missing_bot_perms)
+            warnings.append("Missing Bot Perms: " + ", ".join(missing_bot_perms))
+
+        # Quarantine role health check
+        q_role_id = bot_config.guild_settings_cache.get(guild.id, {}).get("quarantine_role_id")
+        q_role = guild.get_role(q_role_id) if q_role_id else None
+        q_status = f"✅ {q_role.mention}" if q_role else "⚠️ Not configured (run `/quarantine setup`)"
+
+        # Log audit trail
+        try:
+            await db.log_admin_action(
+                user_id=actor.id,
+                username=str(actor),
+                action="AUTOFIX_DIAGNOSIS",
+                target_guild_id=guild.id,
+                details=f"Issues={issues_found}, Fixes={len(fixes_applied)}, Logs={bound_count}/{total_logs}, Cmds={verified_cmds}"
+            )
+        except Exception:
+            pass
+
+        # Build Total Diagnosis Embed
+        overall_ok = (len(warnings) == 0 and broken_cmds == [] and ext_loaded_count == len(expected_extensions))
+        embed = discord.Embed(
+            title="🩺 Karuppu Total System Diagnosis & Auto-Fix",
+            color=discord.Color.green() if overall_ok else discord.Color.gold(),
+            description=(
+                f"**Server:** {guild.name} (`{guild.id}`)\n"
+                f"**Issues Detected:** `{issues_found}` • **Auto-Fixes Applied:** `{len(fixes_applied)}`\n"
+                f"**Overall Health:** {'🟢 ALL SYSTEMS OPTIMAL' if overall_ok else '🟡 REPAIRED WITH WARNINGS'}"
+            ),
+            timestamp=datetime.now(timezone.utc)
+        )
+
+        embed.add_field(
+            name="1️⃣ Extensions & Security Cogs",
+            value=(
+                f"• **Loaded:** `{ext_loaded_count}/{len(expected_extensions)}` modules active\n"
+                f"• **Reloaded:** `{len(reloaded_exts)}` • **Failed:** `{len(failed_exts)}`"
+            ),
+            inline=False
+        )
+
+        embed.add_field(
+            name="2️⃣ Commands & Duplicate Removal",
+            value=(
+                f"• **Duplicates / Stale Removed:** `{duplicates_detected}`\n"
+                f"• **Guild Tree Synced:** `{synced_count}` top-level commands\n"
+                f"• **All Commands Verified:** `{verified_cmds}` working, `{len(broken_cmds)}` broken"
+                + (f"\n• **Sync Notice:** `{sync_error}`" if sync_error else "")
+            ),
+            inline=False
+        )
+
+        embed.add_field(
+            name="3️⃣ 33-Channel Logging Suite",
+            value=(
+                f"• **Channels Bound:** `{bound_count}/{total_logs}` active\n"
+                f"• **Stale Bindings Purged:** `{stale_removed}` • **Perms Repaired:** `{perms_repaired}`\n"
+                f"• **Logging Engine:** {'✅ Online' if log_cog_ok else '❌ Offline'}"
+                + (f"\n• **Unbound Channels:** `{len(missing_keys)}` (pass `create_missing_logs:True` to auto-create)" if missing_keys else "")
+            ),
+            inline=False
+        )
+
+        embed.add_field(
+            name="4️⃣ Database, Caches & Quarantine",
+            value=(
+                f"• **Database & Caches:** {db_status_line}\n"
+                f"• **Quarantine Role:** {q_status}\n"
+                f"• **Bot Permissions:** {'✅ All 7 core perms granted' if not missing_bot_perms else '⚠️ Missing: ' + ', '.join(missing_bot_perms)}"
+            ),
+            inline=False
+        )
+
+        if fixes_applied:
+            embed.add_field(
+                name="🛠️ Actions & Fixes Performed",
+                value="\n".join(f"• {f}" for f in fixes_applied[:10]),
+                inline=False
+            )
+
+        if warnings:
+            embed.add_field(
+                name="⚠️ Remaining Warnings",
+                value="\n".join(f"• {w}" for w in warnings[:8]),
+                inline=False
+            )
+
+        embed.set_footer(text=f"Karuppu Auto-Fix Diagnostics • Requested by {actor}")
+        return embed
+
+    @commands.command(name="autofix", aliases=["diagnose", "fix", "repair"])
+    async def msg_cmd_autofix(self, ctx: commands.Context, create_missing: Optional[str] = None):
+        """Prefix command (!autofix) running full diagnosis and auto-repair."""
+        if not ctx.guild:
+            return
+        is_allowed = (
+            ctx.author.id == ctx.guild.owner_id or
+            bot_config.is_trusted(ctx.guild.id, ctx.author.id) or
+            ctx.author.guild_permissions.administrator or
+            ctx.author.guild_permissions.manage_guild or
+            ctx.author.guild_permissions.moderate_members
+        )
+        if not is_allowed:
+            await ctx.reply("❌ Moderator, Administrator, or Trusted Member permissions required.")
+            return
+
+        status_msg = await ctx.reply("🩺 **Running total system diagnosis & auto-fix (checking logs, commands, duplicates, caches, and permissions)...**")
+        create_flag = str(create_missing or "").lower() in ("true", "yes", "1", "create", "all")
+        embed = await self.run_autofix(ctx.guild, ctx.author, create_missing_logs=create_flag)
+        await status_msg.edit(content=None, embed=embed)
+
     @commands.command(name="logsync", aliases=["synclogs", "sync_logs", "log_sync"])
     async def msg_cmd_logsync(self, ctx: commands.Context, *, args: Optional[str] = None):
         """Prefix command (!logsync or !log sync) that binds existing channels without creating new ones."""
@@ -2309,6 +2661,20 @@ class ShortCommands(commands.Cog):
             sample = [f"• `{k}` ➔ {ch.mention}" for k, ch in list(bound.items())[:12]]
             embed.add_field(name="Bound Channels (Sample)", value="\n".join(sample), inline=False)
         embed.set_footer(text="Karuppu Log Sync Engine")
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @app_commands.command(
+        name="autofix",
+        description="[Admins/Trusted] Full system diagnosis: check & fix logs, remove duplicate commands, sync & verify all commands."
+    )
+    @app_commands.describe(create_missing_logs="Create any missing log channels if not found in the server (default: False)")
+    async def cmd_short_autofix(self, interaction: discord.Interaction, create_missing_logs: bool = False):
+        await interaction.response.defer(ephemeral=True)
+        if not self.admin._check_mod(interaction):
+            await interaction.followup.send("❌ Moderator, Administrator, or Trusted Member permissions required.", ephemeral=True)
+            return
+
+        embed = await self.admin.run_autofix(interaction.guild, interaction.user, create_missing_logs=create_missing_logs)
         await interaction.followup.send(embed=embed, ephemeral=True)
 
 

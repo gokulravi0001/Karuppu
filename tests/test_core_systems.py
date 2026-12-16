@@ -359,5 +359,100 @@ class TestAutofixDiagnosis(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(checked, 10)
 
 
+class TestUserEntryLogs(unittest.IsolatedAsyncioTestCase):
+    async def test_userentry_logs_inviter_before_application_accepted(self):
+        from datetime import datetime, timezone, timedelta
+        from unittest.mock import AsyncMock, MagicMock
+        import discord
+        from src.cogs.logging_system import LoggingSystem
+        from src.cogs.admin import matches_log_channel
+
+        self.assertTrue(matches_log_channel("log-userentry", "userentry"))
+
+        bot = MagicMock()
+        cog = LoggingSystem(bot)
+
+        guild = MagicMock(spec=discord.Guild)
+        guild.id = 888999000
+        guild.name = "EntryTestGuild"
+        guild.member_count = 42
+        guild.vanity_url_code = None
+        guild.me = MagicMock()
+        guild.me.guild_permissions = discord.Permissions.all()
+
+        entry_ch = MagicMock(spec=discord.TextChannel)
+        entry_ch.id = 123123
+        entry_ch.name = "log-userentry"
+        entry_ch.send = AsyncMock()
+        entry_ch.permissions_for = MagicMock(return_value=discord.Permissions.all())
+        guild.text_channels = [entry_ch]
+        guild.get_channel = MagicMock(side_effect=lambda cid: entry_ch if cid == 123123 else None)
+
+        inviter = MagicMock(spec=discord.User)
+        inviter.id = 777000111
+        inviter.mention = "<@777000111>"
+        inviter.__str__ = lambda self: "InviterUser"
+
+        # Pre-seed invite cache with uses=4
+        cog.invite_cache[guild.id] = {
+            "XYZ999": {"uses": 4, "inviter": inviter, "max_uses": 0, "channel": None}
+        }
+
+        # Live guild.invites() now shows uses=5
+        live_invite = MagicMock()
+        live_invite.code = "XYZ999"
+        live_invite.uses = 5
+        live_invite.inviter = inviter
+        live_invite.max_uses = 0
+        live_invite.channel = None
+        guild.invites = AsyncMock(return_value=[live_invite])
+
+        # Joining member has pending=True (application/screening NOT accepted yet)
+        member = MagicMock(spec=discord.Member)
+        member.id = 555000222
+        member.guild = guild
+        member.mention = "<@555000222>"
+        member.pending = True
+        member.created_at = datetime.now(timezone.utc) - timedelta(days=30)
+        member.display_avatar = MagicMock()
+        member.display_avatar.url = "https://cdn.discordapp.com/embed/avatars/0.png"
+        member.__str__ = lambda self: "NewApplicant"
+
+        cog._get_target_channel = MagicMock(side_effect=lambda g, cat: entry_ch if cat == "userentry" else None)
+
+        await cog.on_member_join(member)
+
+        entry_ch.send.assert_awaited_once()
+        sent_embed = entry_ch.send.call_args.kwargs["embed"]
+        self.assertIn("User Entry", sent_embed.title)
+        field_values = {f.name: f.value for f in sent_embed.fields}
+        self.assertIn("777000111", field_values["Invited By"])
+        self.assertIn("XYZ999", field_values["Invite Code"])
+        self.assertIn("Pending Acceptance", field_values["Application / Screening"])
+
+        # Now simulate application accepted (pending: True -> False)
+        entry_ch.send.reset_mock()
+        before = MagicMock(spec=discord.Member)
+        before.pending = True
+        before.nick = "Applicant"
+        before.roles = []
+        before.timed_out_until = None
+        after = MagicMock(spec=discord.Member)
+        after.id = 555000222
+        after.guild = guild
+        after.pending = False
+        after.nick = "Applicant"
+        after.roles = []
+        after.timed_out_until = None
+        after.mention = "<@555000222>"
+        after.display_avatar = member.display_avatar
+        after.__str__ = lambda self: "NewApplicant"
+
+        await cog.on_member_update(before, after)
+        entry_ch.send.assert_awaited_once()
+        acc_embed = entry_ch.send.call_args.kwargs["embed"]
+        self.assertIn("Accepted", acc_embed.title)
+
+
 if __name__ == "__main__":
     unittest.main()

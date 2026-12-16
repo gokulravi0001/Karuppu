@@ -153,6 +153,11 @@ LOG_CHANNEL_CONFIG = {
         "Member joins with exact account age and <24h new account security flags",
         ["join", "joins", "welcome"]
     ),
+    "userentry": (
+        "log-userentry",
+        "User entry & application invite attribution (who invited whom before acceptance)",
+        ["userentry", "user-entry", "entry", "entries", "user_entry", "join-requests"]
+    ),
     "leaves": (
         "log-leaves",
         "Member leaves with duration spent in server and roles held",

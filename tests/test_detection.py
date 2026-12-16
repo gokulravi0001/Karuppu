@@ -760,9 +760,10 @@ class TestLogChannelRenamingAndSuiteUpdates(unittest.TestCase):
         self.matches_fn = matches_log_channel
 
     def test_all_channels_have_log_prefix(self):
-        """Verify all 33 channels are defined and all target channel names start with 'log-'."""
-        self.assertEqual(len(self.config), 33)
-        self.assertEqual(len(self.full_logs), 33)
+        """Verify all 34 channels are defined and all target channel names start with 'log-'."""
+        self.assertEqual(len(self.config), 34)
+        self.assertEqual(len(self.full_logs), 34)
+        self.assertIn("userentry", self.config)
         for key, (target_name, topic, aliases) in self.config.items():
             self.assertTrue(target_name.startswith("log-"), f"Channel '{key}' target name '{target_name}' must start with 'log-'")
             self.assertTrue(len(topic) > 0)

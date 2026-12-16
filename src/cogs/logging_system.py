@@ -51,6 +51,88 @@ class LoggingSystem(commands.Cog):
         self.recent_bot_commands: Deque[Dict[str, Any]] = deque(maxlen=300)
         # Tracking recent user messages per channel to detect normal messages triggering bots
         self.recent_channel_messages: Dict[int, Deque[Dict[str, Any]]] = defaultdict(lambda: deque(maxlen=20))
+        # Invite attribution cache per guild: guild_id -> {code: {"uses": int, "inviter": User, "max_uses": int}}
+        self.invite_cache: Dict[int, Dict[str, Dict[str, Any]]] = {}
+        self.last_deleted_invites: Dict[int, Dict[str, Dict[str, Any]]] = {}
+
+    async def _sync_guild_invites(self, guild: discord.Guild) -> None:
+        """Caches active invite codes and usage counts for a guild."""
+        if not guild or not getattr(guild, "me", None):
+            return
+        if not guild.me.guild_permissions.manage_guild:
+            return
+        try:
+            invites = await guild.invites()
+            self.invite_cache[guild.id] = {
+                inv.code: {
+                    "uses": inv.uses or 0,
+                    "inviter": inv.inviter,
+                    "max_uses": inv.max_uses or 0,
+                    "channel": getattr(inv, "channel", None),
+                }
+                for inv in invites
+            }
+        except Exception as e:
+            logger.debug("Could not cache invites for guild %s: %s", guild.id, e)
+
+    async def _resolve_inviter(self, guild: discord.Guild) -> Tuple[Optional[Any], Optional[str], str]:
+        """Diffs cached invites against live guild invites to attribute who invited a joining user."""
+        if not guild or not getattr(guild, "me", None) or not guild.me.guild_permissions.manage_guild:
+            return None, None, "Unknown (Missing Manage Server permission)"
+
+        prev_map = self.invite_cache.get(guild.id)
+        try:
+            current_invites = await guild.invites()
+        except Exception as e:
+            logger.debug("Failed fetching invites for guild %s: %s", guild.id, e)
+            return None, None, "Unknown (Failed to fetch invites)"
+
+        curr_map: Dict[str, Dict[str, Any]] = {}
+        matched_inviter = None
+        matched_code = None
+        matched_source = "Unknown"
+
+        for inv in current_invites:
+            uses = inv.uses or 0
+            curr_map[inv.code] = {
+                "uses": uses,
+                "inviter": inv.inviter,
+                "max_uses": inv.max_uses or 0,
+                "channel": getattr(inv, "channel", None),
+            }
+            if prev_map is not None and inv.code in prev_map:
+                if uses > prev_map[inv.code].get("uses", 0):
+                    matched_inviter = inv.inviter
+                    matched_code = inv.code
+                    matched_source = "Invite Link"
+
+        # Handle single-use / max-use invites that disappeared immediately upon use
+        if matched_code is None and prev_map is not None:
+            deleted_map = self.last_deleted_invites.get(guild.id, {})
+            for code, old_info in prev_map.items():
+                if code not in curr_map:
+                    max_u = old_info.get("max_uses", 0)
+                    old_u = old_info.get("uses", 0)
+                    if (max_u and old_u + 1 >= max_u) or code in deleted_map:
+                        matched_inviter = old_info.get("inviter")
+                        matched_code = code
+                        matched_source = "Single-Use Invite"
+                        break
+
+        self.invite_cache[guild.id] = curr_map
+
+        # Check Vanity URL if no standard invite matched
+        if matched_code is None and getattr(guild, "vanity_url_code", None):
+            matched_code = guild.vanity_url_code
+            matched_source = f"Vanity URL (`discord.gg/{guild.vanity_url_code}`)"
+
+        return matched_inviter, matched_code, matched_source
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        for guild in self.bot.guilds:
+            if guild.id not in self.invite_cache:
+                await self._sync_guild_invites(guild)
 
     def get_recent_bot_command_issuer(self, guild_id: int, bot_id: Optional[int] = None, window_seconds: float = 15.0) -> Optional[discord.Member]:
         """Finds the most recent human user who issued a command or triggered a bot in the guild within the time window."""
@@ -127,6 +209,7 @@ class LoggingSystem(commands.Cog):
                 "member": ["server", "mod"],
                 "role": ["server", "mod"],
                 "joins": ["member", "server"],
+                "userentry": ["joins", "invite", "member", "server"],
                 "leaves": ["member", "server"],
                 "stage": ["channel", "voice"],
                 "event": ["channel", "server"],
@@ -1149,13 +1232,52 @@ class LoggingSystem(commands.Cog):
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member):
         guild = member.guild
-        log_channel = self._get_target_channel(guild, "joins") or self._get_target_channel(guild, "member")
-        if not log_channel:
-            return
-
         now_utc = datetime.now(timezone.utc)
         account_age = now_utc - member.created_at
         is_new_account = account_age.total_seconds() < 86400  # < 24 hours
+        is_pending = bool(getattr(member, "pending", False))
+
+        # Resolve invite attribution immediately at entry (before application/screening is accepted)
+        inviter, invite_code, invite_source = await self._resolve_inviter(guild)
+        if inviter:
+            inviter_str = f"{inviter.mention} (`{inviter}` | `{inviter.id}`)"
+        else:
+            inviter_str = invite_source
+
+        # A. Dedicated User Entry Log (logs who invited whom even before application acceptance)
+        entry_channel = self._get_target_channel(guild, "userentry")
+        if entry_channel:
+            entry_embed = discord.Embed(
+                title="🚪 User Entry & Invite Attribution",
+                color=discord.Color.gold() if is_pending else (discord.Color.orange() if is_new_account else discord.Color.green()),
+                timestamp=now_utc
+            )
+            entry_embed.set_thumbnail(url=member.display_avatar.url)
+            entry_embed.add_field(name="Entering User", value=f"{member.mention} (`{member}` | `{member.id}`)", inline=False)
+            entry_embed.add_field(name="Invited By", value=inviter_str, inline=True)
+            entry_embed.add_field(name="Invite Code", value=f"`{invite_code}`" if invite_code else "`N/A`", inline=True)
+            entry_embed.add_field(
+                name="Application / Screening",
+                value="⏳ **Pending Acceptance**" if is_pending else "✅ **Entered Directly**",
+                inline=True
+            )
+            entry_embed.add_field(
+                name="Account Created",
+                value=f"<t:{int(member.created_at.timestamp())}:F>\n(<t:{int(member.created_at.timestamp())}:R>)",
+                inline=True
+            )
+            if is_new_account:
+                entry_embed.add_field(name="⚠️ Security Warning", value="**New account (< 24 hours old)**", inline=True)
+            entry_embed.set_footer(text=f"User ID: {member.id} • Pre-Acceptance Entry Log")
+            try:
+                await entry_channel.send(embed=entry_embed)
+            except Exception as e:
+                logger.debug("Failed posting userentry log: %s", e)
+
+        # B. Standard Member Joins Log
+        log_channel = self._get_target_channel(guild, "joins") or self._get_target_channel(guild, "member")
+        if not log_channel or log_channel == entry_channel:
+            return
 
         embed = discord.Embed(
             title="📥 Member Joined Server",
@@ -1164,6 +1286,7 @@ class LoggingSystem(commands.Cog):
         )
         embed.set_thumbnail(url=member.display_avatar.url)
         embed.add_field(name="Member", value=f"{member.mention} (`{member.id}`)", inline=True)
+        embed.add_field(name="Invited By", value=inviter_str + (f" (`{invite_code}`)" if invite_code else ""), inline=True)
         embed.add_field(
             name="Account Created",
             value=f"<t:{int(member.created_at.timestamp())}:F>\n(<t:{int(member.created_at.timestamp())}:R>)",
@@ -1941,6 +2064,23 @@ class LoggingSystem(commands.Cog):
     async def on_member_update(self, before: discord.Member, after: discord.Member):
         guild = after.guild
 
+        # 0. Application / Screening Accepted -> userentry log
+        if getattr(before, "pending", False) and not getattr(after, "pending", False):
+            entry_ch = self._get_target_channel(guild, "userentry")
+            if entry_ch:
+                acc_embed = discord.Embed(
+                    title="✅ Application / Screening Accepted",
+                    color=discord.Color.green(),
+                    description=f"{after.mention} (`{after}` | `{after.id}`) completed screening / was accepted into **{guild.name}**.",
+                    timestamp=datetime.now(timezone.utc)
+                )
+                acc_embed.set_thumbnail(url=after.display_avatar.url)
+                acc_embed.set_footer(text=f"User ID: {after.id}")
+                try:
+                    await entry_ch.send(embed=acc_embed)
+                except Exception as e:
+                    logger.debug("Failed posting userentry acceptance log: %s", e)
+
         # 1. Nickname changed -> member log
         if before.nick != after.nick:
             mem_ch = self._get_target_channel(guild, "member") or self._get_target_channel(guild, "server") or self._get_target_channel(guild, "mod")
@@ -2082,6 +2222,12 @@ class LoggingSystem(commands.Cog):
         guild = invite.guild
         if not guild:
             return
+        self.invite_cache.setdefault(guild.id, {})[invite.code] = {
+            "uses": invite.uses or 0,
+            "inviter": invite.inviter,
+            "max_uses": invite.max_uses or 0,
+            "channel": getattr(invite, "channel", None),
+        }
         inv_ch = self._get_target_channel(guild, "invite") or self._get_target_channel(guild, "server")
         if not inv_ch:
             return
@@ -2106,6 +2252,9 @@ class LoggingSystem(commands.Cog):
         guild = invite.guild
         if not guild:
             return
+        prev = self.invite_cache.get(guild.id, {}).get(invite.code)
+        if prev:
+            self.last_deleted_invites.setdefault(guild.id, {})[invite.code] = prev
         inv_ch = self._get_target_channel(guild, "invite") or self._get_target_channel(guild, "server")
         if not inv_ch:
             return

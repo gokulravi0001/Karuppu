@@ -46,8 +46,10 @@ class SecurityBot(commands.Bot):
         self.health_runner: web.AppRunner = None
         self.keep_alive_task: Optional[asyncio.Task] = None
         self.extension_errors: Dict[str, str] = {}
+        self._initial_ready_done: bool = False
         # Attach centralized logging & error monitoring
         attach_core_logger("security_bot")
+        attach_core_logger("discord")
         auto_maintenance_monitor.set_bot(self)
 
     def get_security_cog(self):
@@ -94,7 +96,7 @@ class SecurityBot(commands.Bot):
     async def _keep_alive_loop(self):
         """Continuously pings public URL every 8 minutes to prevent Render free tier from sleeping."""
         await self.wait_until_ready()
-        external_url = os.getenv("RENDER_EXTERNAL_URL") or "https://karuppu-security-bot.onrender.com"
+        external_url = os.getenv("RENDER_EXTERNAL_URL") or "https://karuppu-bot-frankfurt.onrender.com"
         target_url = f"{external_url.rstrip('/')}/health"
         logger.info("24/7 Keep-Alive pinger started for target: %s", target_url)
 
@@ -346,8 +348,10 @@ class SecurityBot(commands.Bot):
         self.tree.interaction_check = global_interaction_check
 
         # 8. Start maintenance loop and VC punishment expiry monitor
-        self.maintenance_task.start()
-        self.vc_punishment_expiry_task.start()
+        if not self.maintenance_task.is_running():
+            self.maintenance_task.start()
+        if not self.vc_punishment_expiry_task.is_running():
+            self.vc_punishment_expiry_task.start()
 
     @tasks.loop(seconds=30)
     async def vc_punishment_expiry_task(self):
@@ -413,10 +417,16 @@ class SecurityBot(commands.Bot):
         logger.info("Monitored Guilds: %d", len(self.guilds))
         logger.info("=" * 50)
 
-        # Slash commands: sync directly to all connected servers so commands appear INSTANTLY in every server (including ChukkaVerse)
+        if self._initial_ready_done:
+            logger.info("Gateway reconnected; skipping redundant initial command & log sync.")
+            return
+        self._initial_ready_done = True
+
+        # Slash commands: clear stale guild overrides and sync directly to all connected servers
         logger.info("Syncing slash commands across all connected servers...")
         for guild in self.guilds:
             try:
+                self.tree.clear_commands(guild=guild)
                 self.tree.copy_global_to(guild=guild)
                 synced = await self.tree.sync(guild=guild)
                 logger.info("Instantly synced %d slash commands to guild '%s' (%d)", len(synced), guild.name, guild.id)
@@ -535,7 +545,8 @@ class SecurityBot(commands.Bot):
 
             status_msg = await message.channel.send("🔄 **Syncing slash commands to this server...**")
             try:
-                # 1. Copy global commands to this guild and sync so they become available INSTANTLY
+                # 1. Clear stale/duplicate guild commands, copy global commands, and sync INSTANTLY
+                self.tree.clear_commands(guild=message.guild)
                 self.tree.copy_global_to(guild=message.guild)
                 synced_guild = await self.tree.sync(guild=message.guild)
 
@@ -558,6 +569,10 @@ class SecurityBot(commands.Bot):
 
     async def close(self):
         """Graceful shutdown handler."""
+        if self.maintenance_task.is_running():
+            self.maintenance_task.cancel()
+        if self.vc_punishment_expiry_task.is_running():
+            self.vc_punishment_expiry_task.cancel()
         if self.keep_alive_task and not self.keep_alive_task.done():
             self.keep_alive_task.cancel()
         if self.health_runner:

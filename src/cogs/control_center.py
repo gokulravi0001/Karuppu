@@ -59,10 +59,10 @@ class QuarantineModal(ui.Modal, title="🔒 Quarantine Member"):
             max_length=100
         )
         self.reason_input = ui.TextInput(
-            label="Reason for Quarantine",
+            label="Compulsory Reason for Quarantine",
             placeholder="e.g. Malicious raid activity, bot spam, proxy abuse",
-            required=False,
-            default="Quarantined via Staff Control Panel",
+            required=True,
+            min_length=3,
             max_length=200
         )
         self.add_item(self.target_input)
@@ -89,6 +89,18 @@ class QuarantineModal(ui.Modal, title="🔒 Quarantine Member"):
             interaction.guild, member, interaction.user, reason=self.reason_input.value
         )
         if success and embed:
+            guard_cog = self.bot.get_cog("CompulsoryModReason")
+            if guard_cog and hasattr(guard_cog, "_dm_owners"):
+                dm_embed = discord.Embed(
+                    title="🛡️ Mod Activity: Member Quarantine",
+                    color=discord.Color.dark_red(),
+                    timestamp=datetime.now(timezone.utc)
+                )
+                dm_embed.add_field(name="Server", value=f"{interaction.guild.name} (`{interaction.guild.id}`)", inline=True)
+                dm_embed.add_field(name="Moderator", value=f"{interaction.user.mention} (`{interaction.user}` | `{interaction.user.id}`)", inline=True)
+                dm_embed.add_field(name="Target", value=f"{member.mention} (`{member}` | `{member.id}`)", inline=False)
+                dm_embed.add_field(name="Compulsory Reason", value=f"```{self.reason_input.value.strip()}```", inline=False)
+                await guard_cog._dm_owners(interaction.guild, dm_embed)
             await interaction.followup.send(embed=embed, ephemeral=True)
         else:
             await interaction.followup.send(msg, ephemeral=True)

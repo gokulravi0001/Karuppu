@@ -1867,7 +1867,7 @@ class SecurityAdmin(commands.Cog, name="security"):
             "src.cogs.attachment_scanner", "src.cogs.invite_filter", "src.cogs.account_anomaly",
             "src.cogs.name_sanitizer", "src.cogs.webhook_guard", "src.cogs.lockdown",
             "src.cogs.quarantine", "src.cogs.admin", "src.cogs.control_center",
-            "src.cogs.help", "src.cogs.logging_system"
+            "src.cogs.help", "src.cogs.logging_system", "src.cogs.mod_reason_guard"
         ]
         reloaded_exts = []
         failed_exts = []

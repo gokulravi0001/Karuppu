@@ -332,10 +332,11 @@ class TestAutofixDiagnosis(unittest.IsolatedAsyncioTestCase):
         from src.cogs.control_center import ControlCenter
         from src.cogs.quarantine import QuarantineSystem
         from src.cogs.help import SecurityHelp
+        from src.cogs.mod_reason_guard import CompulsoryModReason
 
         bot = MagicMock(spec=commands.Bot)
         admin = SecurityAdmin(bot)
-        cogs = [admin, ShortCommands(bot, admin), ControlCenter(bot), QuarantineSystem(bot), SecurityHelp(bot)]
+        cogs = [admin, ShortCommands(bot, admin), ControlCenter(bot), QuarantineSystem(bot), SecurityHelp(bot), CompulsoryModReason(bot)]
 
         checked = 0
 
@@ -452,6 +453,112 @@ class TestUserEntryLogs(unittest.IsolatedAsyncioTestCase):
         entry_ch.send.assert_awaited_once()
         acc_embed = entry_ch.send.call_args.kwargs["embed"]
         self.assertIn("Accepted", acc_embed.title)
+
+
+class TestCompulsoryModReason(unittest.IsolatedAsyncioTestCase):
+    async def test_valid_reason_dms_owner_without_revert(self):
+        from unittest.mock import AsyncMock, MagicMock
+        import discord
+        from src.cogs.mod_reason_guard import CompulsoryModReason
+
+        bot = MagicMock()
+        bot.user = MagicMock(id=999999)
+        cog = CompulsoryModReason(bot)
+
+        owner = MagicMock(spec=discord.User)
+        owner.id = 111111
+        owner.bot = False
+        owner.send = AsyncMock()
+        bot.get_user = MagicMock(return_value=owner)
+
+        guild = MagicMock(spec=discord.Guild)
+        guild.id = 222222
+        guild.name = "GuardGuild"
+        guild.owner_id = 111111
+
+        admin_mod = MagicMock(spec=discord.Member)
+        admin_mod.id = 333333
+        admin_mod.bot = False
+        admin_mod.mention = "<@333333>"
+        admin_mod.guild_permissions = discord.Permissions(administrator=True)
+        admin_mod.send = AsyncMock()
+        admin_mod.__str__ = lambda self: "AdminMod"
+
+        revert_mock = AsyncMock()
+        await cog._handle_mod_activity(
+            guild=guild,
+            action_label="Member Ban",
+            target_str="<@444444>",
+            moderator=admin_mod,
+            reason="Posting phishing links",
+            revert_coro=revert_mock,
+        )
+
+        revert_mock.assert_not_awaited()
+        owner.send.assert_awaited_once()
+        sent_embed = owner.send.call_args.kwargs["embed"]
+        self.assertIn("Member Ban", sent_embed.title)
+        fields = {f.name: f.value for f in sent_embed.fields}
+        self.assertIn("Posting phishing links", fields["Compulsory Reason"])
+
+    async def test_missing_reason_by_admin_auto_reverts_and_dms_owner_and_mod(self):
+        from unittest.mock import AsyncMock, MagicMock, patch
+        import discord
+        from src.cogs.mod_reason_guard import CompulsoryModReason
+
+        bot = MagicMock()
+        bot.user = MagicMock(id=999999)
+        bot.get_cog = MagicMock(return_value=None)
+        cog = CompulsoryModReason(bot)
+
+        owner = MagicMock(spec=discord.User)
+        owner.id = 111111
+        owner.bot = False
+        owner.send = AsyncMock()
+        bot.get_user = MagicMock(return_value=owner)
+
+        guild = MagicMock(spec=discord.Guild)
+        guild.id = 222222
+        guild.name = "GuardGuild"
+        guild.owner_id = 111111
+        bot.get_guild = MagicMock(return_value=guild)
+
+        admin_mod = MagicMock(spec=discord.Member)
+        admin_mod.id = 333333
+        admin_mod.bot = False
+        admin_mod.mention = "<@333333>"
+        admin_mod.guild_permissions = discord.Permissions(administrator=True)
+        admin_mod.send = AsyncMock()
+        admin_mod.__str__ = lambda self: "AdminMod"
+
+        revert_mock = AsyncMock()
+        with patch("src.cogs.mod_reason_guard.db.log_incident", new=AsyncMock()):
+            await cog._handle_mod_activity(
+                guild=guild,
+                action_label="Channel Created",
+                target_str="#secret-test",
+                moderator=admin_mod,
+                reason="",
+                revert_coro=revert_mock,
+            )
+
+        revert_mock.assert_awaited_once()
+        owner.send.assert_awaited_once()
+        admin_mod.send.assert_awaited_once()
+        self.assertIn(admin_mod.id, cog.pending_dm_reasons)
+
+        # Simulate moderator replying in DM with compulsory reason
+        owner.send.reset_mock()
+        dm_msg = MagicMock(spec=discord.Message)
+        dm_msg.author = admin_mod
+        dm_msg.guild = None
+        dm_msg.content = "Created channel for staff event planning"
+        dm_msg.reply = AsyncMock()
+
+        await cog.on_message(dm_msg)
+        owner.send.assert_awaited_once()
+        dm_msg.reply.assert_awaited_once()
+        self.assertNotIn(admin_mod.id, cog.pending_dm_reasons)
 
 
 if __name__ == "__main__":

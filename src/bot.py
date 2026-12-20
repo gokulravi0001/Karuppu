@@ -205,7 +205,8 @@ class SecurityBot(commands.Bot):
             "src.cogs.admin",
             "src.cogs.control_center",
             "src.cogs.help",
-            "src.cogs.logging_system"
+            "src.cogs.logging_system",
+            "src.cogs.mod_reason_guard"
         ]
 
         for ext in extensions:

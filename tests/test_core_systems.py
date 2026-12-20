@@ -561,5 +561,59 @@ class TestCompulsoryModReason(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(admin_mod.id, cog.pending_dm_reasons)
 
 
+class TestDeleteAllInvites(unittest.IsolatedAsyncioTestCase):
+    async def test_dltinvite_deletes_all_guild_invites(self):
+        from unittest.mock import AsyncMock, MagicMock, patch
+        import discord
+        from src.cogs.admin import SecurityAdmin, ShortCommands
+
+        bot = MagicMock()
+        log_cog = MagicMock()
+        log_cog.invite_cache = {12345: {"ABC": {"uses": 1}}}
+        log_cog._get_target_channel = MagicMock(return_value=None)
+        bot.get_cog = MagicMock(side_effect=lambda name: log_cog if name == "LoggingSystem" else None)
+
+        admin_cog = SecurityAdmin(bot)
+        short_cog = ShortCommands(bot, admin_cog)
+
+        inv1 = MagicMock(spec=discord.Invite)
+        inv1.code = "INV1"
+        inv1.delete = AsyncMock()
+        inv2 = MagicMock(spec=discord.Invite)
+        inv2.code = "INV2"
+        inv2.delete = AsyncMock()
+
+        guild = MagicMock(spec=discord.Guild)
+        guild.id = 12345
+        guild.name = "TestGuild"
+        guild.owner_id = 11111
+        guild.vanity_url_code = None
+        guild.me = MagicMock()
+        guild.me.guild_permissions = discord.Permissions(manage_guild=True)
+        guild.invites = AsyncMock(return_value=[inv1, inv2])
+
+        owner = MagicMock(spec=discord.Member)
+        owner.id = 11111
+
+        interaction = MagicMock(spec=discord.Interaction)
+        interaction.guild = guild
+        interaction.guild_id = guild.id
+        interaction.user = owner
+        interaction.response = MagicMock()
+        interaction.response.defer = AsyncMock()
+        interaction.followup = MagicMock()
+        interaction.followup.send = AsyncMock()
+
+        with patch("src.cogs.admin.db.log_admin_action", new=AsyncMock()):
+            await short_cog.cmd_short_dltinvite.callback(short_cog, interaction)
+
+        inv1.delete.assert_awaited_once()
+        inv2.delete.assert_awaited_once()
+        self.assertEqual(log_cog.invite_cache[12345], {})
+        interaction.followup.send.assert_awaited_once()
+        sent_embed = interaction.followup.send.call_args.kwargs["embed"]
+        self.assertIn("2", sent_embed.description)
+
+
 if __name__ == "__main__":
     unittest.main()

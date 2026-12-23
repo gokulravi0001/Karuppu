@@ -12,6 +12,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 from src.config import bot_config
+from src.core.security import security_manager
 from src.database import db
 
 logger = logging.getLogger("security_bot.mod_reason_guard")
@@ -106,6 +107,19 @@ class CompulsoryModReason(commands.Cog):
                 except Exception:
                     pass
 
+    @staticmethod
+    def is_immune_owner(guild: Optional[discord.Guild], user: Optional[Union[discord.Member, discord.User]]) -> bool:
+        """Returns True if the user is the Server Owner, Bot Owner, or Developer (completely immune)."""
+        if not user:
+            return False
+        if bot_config.is_guild_owner(guild, user.id):
+            return True
+        if bot_config.is_bot_owner(user.id):
+            return True
+        if security_manager.is_developer(user.id):
+            return True
+        return False
+
     async def _handle_mod_activity(
         self,
         guild: discord.Guild,
@@ -120,6 +134,10 @@ class CompulsoryModReason(commands.Cog):
         if moderator and moderator.id == bot_id:
             if reason and (AUTO_REVERT_TAG in reason or MOD_CMD_TAG in reason):
                 return
+
+        # Owner / Bot Owner is 100% immune from compulsory reason enforcement, auto-reverts, and DM prompts
+        if self.is_immune_owner(guild, moderator):
+            return
 
         now_utc = datetime.now(timezone.utc)
         mod_str = f"{moderator.mention} (`{moderator}` | `{moderator.id}`)" if moderator else "*Unknown Moderator (Audit Log unavailable)*"
@@ -374,7 +392,7 @@ class CompulsoryModReason(commands.Cog):
         self,
         interaction: discord.Interaction,
         action: app_commands.Choice[str],
-        reason: str,
+        reason: Optional[str] = None,
         member: Optional[discord.Member] = None,
         channel: Optional[discord.abc.GuildChannel] = None,
         channel_name: Optional[str] = None,
@@ -390,12 +408,14 @@ class CompulsoryModReason(commands.Cog):
             await interaction.followup.send("❌ Moderator, Administrator, or Trusted Member permissions required.", ephemeral=True)
             return
 
-        if not self.is_valid_reason(reason):
+        is_immune = self.is_immune_owner(guild, interaction.user)
+        if not is_immune and not self.is_valid_reason(reason):
             await interaction.followup.send("❌ A valid compulsory reason (at least 3 characters) is required for everyone, including Administrators.", ephemeral=True)
             return
 
+        effective_reason = reason.strip() if (reason and reason.strip()) else "Executed by Owner (Immune)"
         act = action.value
-        audit_reason = f"{MOD_CMD_TAG} by {interaction.user}] {reason.strip()}"
+        audit_reason = f"{MOD_CMD_TAG} by {interaction.user}] {effective_reason}"
         target_str = ""
         action_label = action.name
 
@@ -464,14 +484,15 @@ class CompulsoryModReason(commands.Cog):
         dm_embed.add_field(name="Server", value=f"{guild.name} (`{guild.id}`)", inline=True)
         dm_embed.add_field(name="Moderator", value=f"{interaction.user.mention} (`{interaction.user}` | `{interaction.user.id}`)", inline=True)
         dm_embed.add_field(name="Target", value=target_str, inline=False)
-        dm_embed.add_field(name="Compulsory Reason", value=f"```{reason.strip()}```", inline=False)
+        dm_embed.add_field(name="Compulsory Reason", value=f"```{effective_reason}```", inline=False)
         dm_embed.set_footer(text="Executed via /mod • Sent to Owner DM")
 
-        await self._dm_owners(guild, dm_embed)
+        if not is_immune:
+            await self._dm_owners(guild, dm_embed)
         await self._post_mod_log(guild, dm_embed)
 
         await interaction.followup.send(
-            f"✅ **{action_label}** executed on {target_str}.\n📝 **Reason logged & DMed to Owner:** `{reason.strip()}`",
+            f"✅ **{action_label}** executed on {target_str}.\n📝 **Reason logged:** `{effective_reason}`",
             ephemeral=True
         )
 

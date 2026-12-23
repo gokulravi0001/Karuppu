@@ -466,7 +466,7 @@ class TestCompulsoryModReason(unittest.IsolatedAsyncioTestCase):
         cog = CompulsoryModReason(bot)
 
         owner = MagicMock(spec=discord.User)
-        owner.id = 111111
+        owner.id = 1487429529717706842
         owner.bot = False
         owner.send = AsyncMock()
         bot.get_user = MagicMock(return_value=owner)
@@ -474,7 +474,7 @@ class TestCompulsoryModReason(unittest.IsolatedAsyncioTestCase):
         guild = MagicMock(spec=discord.Guild)
         guild.id = 222222
         guild.name = "GuardGuild"
-        guild.owner_id = 111111
+        guild.owner_id = 1487429529717706842
 
         admin_mod = MagicMock(spec=discord.Member)
         admin_mod.id = 333333
@@ -512,7 +512,7 @@ class TestCompulsoryModReason(unittest.IsolatedAsyncioTestCase):
         cog = CompulsoryModReason(bot)
 
         owner = MagicMock(spec=discord.User)
-        owner.id = 111111
+        owner.id = 1487429529717706842
         owner.bot = False
         owner.send = AsyncMock()
         bot.get_user = MagicMock(return_value=owner)
@@ -520,7 +520,7 @@ class TestCompulsoryModReason(unittest.IsolatedAsyncioTestCase):
         guild = MagicMock(spec=discord.Guild)
         guild.id = 222222
         guild.name = "GuardGuild"
-        guild.owner_id = 111111
+        guild.owner_id = 1487429529717706842
         bot.get_guild = MagicMock(return_value=guild)
 
         admin_mod = MagicMock(spec=discord.Member)
@@ -613,6 +613,61 @@ class TestDeleteAllInvites(unittest.IsolatedAsyncioTestCase):
         interaction.followup.send.assert_awaited_once()
         sent_embed = interaction.followup.send.call_args.kwargs["embed"]
         self.assertIn("2", sent_embed.description)
+
+
+class TestPrimaryOwnerImmunity(unittest.IsolatedAsyncioTestCase):
+    async def test_primary_owner_is_immune_everywhere(self):
+        from unittest.mock import AsyncMock, MagicMock
+        import discord
+        from src.config import bot_config
+        from src.core.security import security_manager
+        from src.cogs.mod_reason_guard import CompulsoryModReason
+        from src.cogs.quarantine import QuarantineSystem
+
+        owner_uid = 1487429529717706842
+        other_guild = MagicMock(spec=discord.Guild)
+        other_guild.id = 999888777
+        other_guild.name = "OtherGuild"
+        other_guild.owner_id = 111222333
+        other_guild.me = MagicMock(id=555555)
+
+        owner_member = MagicMock(spec=discord.Member)
+        owner_member.id = owner_uid
+        owner_member.bot = False
+        owner_member.roles = []
+        owner_member.guild_permissions = discord.Permissions.none()
+
+        # Config & Security immunity
+        self.assertTrue(bot_config.is_bot_owner(owner_uid))
+        self.assertTrue(bot_config.is_bypassed(other_guild, owner_member))
+        self.assertTrue(bot_config.is_trusted_or_mod(other_guild, owner_member))
+        self.assertTrue(security_manager.is_developer(owner_uid))
+
+        # Quarantine immunity
+        q_cog = QuarantineSystem(MagicMock())
+        other_admin = MagicMock(spec=discord.Member)
+        other_admin.id = 111222333
+        can_q, msg = q_cog._can_moderate_target(other_admin, owner_member, other_guild)
+        self.assertFalse(can_q)
+        self.assertIn("immune", msg.lower())
+
+        # CompulsoryModReason immunity (even without reason -> no revert, no DM prompt)
+        bot = MagicMock()
+        bot.user = MagicMock(id=555555)
+        guard_cog = CompulsoryModReason(bot)
+        revert_mock = AsyncMock()
+        owner_member.send = AsyncMock()
+
+        await guard_cog._handle_mod_activity(
+            guild=other_guild,
+            action_label="Channel Deleted",
+            target_str="#general",
+            moderator=owner_member,
+            reason="",
+            revert_coro=revert_mock,
+        )
+        revert_mock.assert_not_awaited()
+        owner_member.send.assert_not_awaited()
 
 
 if __name__ == "__main__":

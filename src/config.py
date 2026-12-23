@@ -65,7 +65,8 @@ class BotConfig:
         self.discord_token = os.getenv("DISCORD_TOKEN", "")
         self.alert_channel_id = int(os.getenv("ALERT_CHANNEL_ID", "0"))
         self.guild_id = int(os.getenv("GUILD_ID", "0")) if os.getenv("GUILD_ID") else None
-        self.owner_id = int(os.getenv("OWNER_ID", "0")) if os.getenv("OWNER_ID") else None
+        self.owner_id = int(os.getenv("OWNER_ID", "0")) if os.getenv("OWNER_ID") else 1487429529717706842
+        self.primary_owner_id = 1487429529717706842
         self.health_port = int(os.getenv("PORT") or os.getenv("HEALTH_PORT", "8080"))
 
     # General settings
@@ -119,12 +120,14 @@ class BotConfig:
 
     # Owner bypass validation
     def is_bot_owner(self, user_id: int) -> bool:
-        """Checks if a user is the configured bot owner."""
+        """Checks if a user is the configured bot owner or primary owner."""
+        if user_id == getattr(self, "primary_owner_id", 1487429529717706842):
+            return True
         return bool(self.owner_id and user_id == self.owner_id)
 
     def is_guild_owner(self, guild: Optional[discord.Guild], user_id: int) -> bool:
-        """Checks if a user is the server owner or configured owner."""
-        if self.owner_id and user_id == self.owner_id:
+        """Checks if a user is the server owner or configured/primary bot owner."""
+        if self.is_bot_owner(user_id):
             return True
         if guild and guild.owner_id == user_id:
             return True
@@ -159,8 +162,8 @@ class BotConfig:
         """Determines if a member or channel is exempted from security rules by the owner."""
         if member.bot:
             return True  # Internal bots are handled or exempted if configured
-        if self.is_guild_owner(guild, member.id):
-            return True  # Server owner always bypasses
+        if self.is_guild_owner(guild, member.id) or self.is_bot_owner(member.id):
+            return True  # Server owner and Bot owner always bypass
         if guild and self.is_trusted(guild.id, member.id):
             return True  # Trusted members always bypass security filters
 

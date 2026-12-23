@@ -98,6 +98,8 @@ class QuarantineSystem(commands.Cog, name="quarantine"):
         """Validates that the moderator has authority to quarantine the target member."""
         if target.id == guild.owner_id:
             return False, "❌ Discord does not allow bots to modify the Server Owner's roles. Please test on an alternate or test account."
+        if bot_config.is_bot_owner(target.id):
+            return False, "❌ The Bot Owner is immune and cannot be quarantined."
         if target.id == moderator.id and not bot_config.is_guild_owner(guild, moderator.id):
             return False, "❌ You cannot quarantine yourself. Please test on an alternate or test account."
         if target.id == guild.me.id:
@@ -924,29 +926,33 @@ class QuarantineSystem(commands.Cog, name="quarantine"):
             await interaction.followup.send("❌ Only **Server Owners** and **Administrators** can quarantine members.", ephemeral=True)
             return
 
-        if not reason or len(reason.strip()) < 3:
+        is_owner_immune = bot_config.is_guild_owner(interaction.guild, interaction.user.id) or bot_config.is_bot_owner(interaction.user.id)
+        if not is_owner_immune and (not reason or len(reason.strip()) < 3):
             await interaction.followup.send("❌ **Compulsory Reason Required:** You must provide a valid `reason` (at least 3 characters) to quarantine a member.", ephemeral=True)
             return
+
+        effective_reason = reason.strip() if (reason and reason.strip()) else "Quarantined by Owner"
 
         can_mod, err = self._can_moderate_target(interaction.user, member, interaction.guild)
         if not can_mod:
             await interaction.followup.send(err, ephemeral=True)
             return
 
-        success, msg, embed = await self.quarantine_member(interaction.guild, member, interaction.user, reason=reason.strip())
+        success, msg, embed = await self.quarantine_member(interaction.guild, member, interaction.user, reason=effective_reason)
         if success and embed:
-            guard_cog = self.bot.get_cog("CompulsoryModReason")
-            if guard_cog and hasattr(guard_cog, "_dm_owners"):
-                dm_embed = discord.Embed(
-                    title="🛡️ Mod Activity: Member Quarantine",
-                    color=discord.Color.dark_red(),
-                    timestamp=datetime.now(timezone.utc)
-                )
-                dm_embed.add_field(name="Server", value=f"{interaction.guild.name} (`{interaction.guild.id}`)", inline=True)
-                dm_embed.add_field(name="Moderator", value=f"{interaction.user.mention} (`{interaction.user}` | `{interaction.user.id}`)", inline=True)
-                dm_embed.add_field(name="Target", value=f"{member.mention} (`{member}` | `{member.id}`)", inline=False)
-                dm_embed.add_field(name="Compulsory Reason", value=f"```{reason.strip()}```", inline=False)
-                await guard_cog._dm_owners(interaction.guild, dm_embed)
+            if not is_owner_immune:
+                guard_cog = self.bot.get_cog("CompulsoryModReason")
+                if guard_cog and hasattr(guard_cog, "_dm_owners"):
+                    dm_embed = discord.Embed(
+                        title="🛡️ Mod Activity: Member Quarantine",
+                        color=discord.Color.dark_red(),
+                        timestamp=datetime.now(timezone.utc)
+                    )
+                    dm_embed.add_field(name="Server", value=f"{interaction.guild.name} (`{interaction.guild.id}`)", inline=True)
+                    dm_embed.add_field(name="Moderator", value=f"{interaction.user.mention} (`{interaction.user}` | `{interaction.user.id}`)", inline=True)
+                    dm_embed.add_field(name="Target", value=f"{member.mention} (`{member}` | `{member.id}`)", inline=False)
+                    dm_embed.add_field(name="Compulsory Reason", value=f"```{effective_reason}```", inline=False)
+                    await guard_cog._dm_owners(interaction.guild, dm_embed)
             if interaction.guild.owner_id == member.id:
                 embed.description += "\n\n*(Note: Discord always shows all channels to Server Owner. Test using 'View Server as Role')*"
             await interaction.followup.send(embed=embed, ephemeral=True)
